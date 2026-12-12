@@ -12,9 +12,9 @@ import { labelOf, renderContract, titlePrefix } from "../contract/render.ts";
 import { configPath, hubFiles, stateDir } from "../shared/paths.ts";
 import { Mutex } from "../shared/mutex.ts";
 import { isoNow } from "../shared/time.ts";
-import { readLocks, specsFor } from "../locks/locks.ts";
+import { type LockState, readLocks, specsFor } from "../locks/locks.ts";
 import { decide, isLockWrapped, lockCommand } from "../policy/policy.ts";
-import { Scheduler } from "../schedule/scheduler.ts";
+import { Scheduler, type ScheduleView } from "../schedule/scheduler.ts";
 import type {
   Delivery,
   Health,
@@ -43,8 +43,8 @@ import {
 import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
 import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
-import { Inbox } from "./inbox.ts";
-import { Notifier } from "./notify.ts";
+import { Inbox, type InboxItem } from "./inbox.ts";
+import { type Notice, Notifier } from "./notify.ts";
 import { leaseHeld, ompPath } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, readRuns } from "./reports.ts";
@@ -55,6 +55,41 @@ import { pidAlive, Sessions } from "./sessions.ts";
 export const OWNER_ACTOR: Actor = { role: OWNER, instance: 0 };
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
+
+/** A card as the board shows it: placed in a column, with its next owner and where each column drop would move it. */
+export interface BoardCard extends Card {
+  next: string | null;
+  column: string | null;
+  /** Column id → status a drop there writes (null: the card cannot be dropped there). */
+  drops: Record<string, string | null>;
+  /** The last comment pings the owner. */
+  ownerPing: boolean;
+}
+
+/** What `GET /api/board` returns: everything the board's Cards and Team tabs show. */
+export interface BoardData {
+  root: string;
+  trackerDir: string;
+  trackerError?: string;
+  configError?: string;
+  columns: { id: string; label: string }[];
+  statuses: string[];
+  roles: { name: string; tag: string; emoji: string; maxInstances: number }[];
+  /** Card id prefix → owning role. */
+  prefixes: Record<string, string>;
+  verbs: string[];
+  cards: BoardCard[];
+  who: WhoResponse;
+  /** Undelivered inbox items, `to` as a role label. */
+  inbox: (Omit<InboxItem, "to"> & { to: string })[];
+  locks: LockState[];
+  reports: { id: string; title: string }[];
+  tmux: boolean;
+  tmuxSession: string;
+  roster: RosterView[];
+  schedules: ScheduleView[];
+  notices: Notice[];
+}
 
 export interface HubOptions {
   /** Write inbox/acks/router state under the state dir (off in some tests). Default true. */
@@ -611,7 +646,7 @@ export class Hub {
 
   // ---- board
 
-  async board() {
+  async board(): Promise<BoardData> {
     const config = this.requireConfig();
     let cards: Card[] = [];
     try {

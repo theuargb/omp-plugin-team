@@ -4,6 +4,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
+import boardPage from "../board/client/index.html";
 import { hubFiles, socketPath, stateDir } from "../shared/paths.ts";
 import { Hub } from "./hub.ts";
 import { guarded, handleBoard, handleSocket } from "./server.ts";
@@ -73,6 +74,10 @@ function serveBoard(port: number): Bun.Server<undefined> {
     hostname: "127.0.0.1",
     port,
     idleTimeout: 60,
+    // The board app (bundled by Bun from its HTML entry; OMP_TEAM_BOARD_DEV=1: unminified with hot reload). It holds
+    // no data; everything else goes through handleBoard and its loopback/origin guards.
+    routes: { "/": boardPage },
+    development: process.env.OMP_TEAM_BOARD_DEV === "1",
     fetch(req, server) {
       // The live feed stays open; it pings every 20 s.
       if (new URL(req.url).pathname === "/api/events") server.timeout(req, 0);

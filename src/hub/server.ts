@@ -1,6 +1,6 @@
 // HTTP surface of the hub. The unix socket serves the agents (actor = the session key); the loopback TCP listener
-// serves the owner's board (actor = owner), guarded against DNS rebinding and cross-site writes.
-import { boardHtml } from "../board/page.ts";
+// serves the owner's board API (actor = owner), guarded against DNS rebinding and cross-site writes. The board page
+// itself is the React app in src/board/client/, served by main.ts.
 import { HttpError } from "./errors.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
 
@@ -186,12 +186,11 @@ function changeStream(hub: Hub, signal: AbortSignal): Response {
 
 const loopback = (host: string | null) => host !== null && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
 
-/** The owner's board over loopback TCP. */
+/** The owner's board API over loopback TCP. */
 export async function handleBoard(hub: Hub, req: Request): Promise<Response> {
   if (!loopback(req.headers.get("host"))) throw new HttpError(403, "loopback only");
   const url = new URL(req.url);
   const method = req.method;
-  if (method === "GET" && url.pathname === "/") return new Response(boardHtml, { headers: { "content-type": "text/html; charset=utf-8" } });
   if (method !== "GET") {
     const origin = req.headers.get("origin");
     if (!origin || !loopback(new URL(origin).host)) throw new HttpError(403, "cross-origin write refused");

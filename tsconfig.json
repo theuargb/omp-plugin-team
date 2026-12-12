@@ -8,6 +8,7 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
+    "jsx": "react-jsx",
     "types": ["bun"]
   },
   "include": ["src", "test"]
