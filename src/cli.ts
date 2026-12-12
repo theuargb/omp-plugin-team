@@ -1,0 +1,428 @@
+#!/usr/bin/env bun
+// omp-team CLI: setup wizard, hub control, team status, contracts, health checks, role session launcher, board.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { constants } from "node:os";
+import { createInterface, type Interface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+import { HubClient, HubError, isConnectionError } from "./client/hub-client.ts";
+import { ConfigError, loadConfig } from "./config/load.ts";
+import { renderContract } from "./contract/render.ts";
+import { acquire, type LockSpec, LockTimeoutError, lockDirs, readLocks, specsFor } from "./locks/locks.ts";
+import { configPath, findTeamRoot, serviceFile, serviceName, stateDir } from "./shared/paths.ts";
+import type { Health, LaunchPlan, RosterView, WhoResponse } from "./shared/protocol.ts";
+import { countCards, formatReport, PLUGIN_DIR, PRESETS, type Preset, renderConfig, runInit } from "./setup/init.ts";
+import { installService, lingerOff, serviceState, serviceVerb, stopHub, uninstallService, waitHealthy } from "./setup/service.ts";
+
+const HUB_MAIN = fileURLToPath(new URL("./hub/main.ts", import.meta.url));
+
+const USAGE = `omp-team — a team of role agents for oh-my-pi
+
+  omp-team init [--preset small|solo] [--tracker-dir DIR] [--implementers N] [--board-port P] [--yes] [--force] [--cwd DIR]
+                                 set a project up (interactive unless --yes)
+  omp-team start <role> [--instance N] [--new] [omp args…]
+                                 open <role>'s omp session (resumes its last one; --new starts fresh)
+  omp-team sessions                   the omp session each role instance resumes
+  omp-team sessions adopt <role>[#N] <session-id> | forget <role>[#N]
+  omp-team board [--open]             print (or open) the owner's board URL
+  omp-team who                        live role sessions and inbox counts
+  omp-team contract <role> [--instance N]  print what a role's session is told
+  omp-team doctor                     check bun, config, cards, prompts, git-ignore, locks, hub, plugin
+  omp-team hub run|start|stop|restart|status
+  omp-team service install|uninstall|status   run the hub as a systemd user service (schedules fire without sessions)
+  omp-team schedules                  scheduled role runs: next fire, last outcome
+  omp-team schedule run <id>          fire a schedule now
+  omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>
+                                 run <cmd> holding the named resource locks (exit 75: gave up waiting)
+  omp-team locks                      resource locks: holders and waiters
+`;
+
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const SESSION_FLAGS: Record<string, true> = { "--session-id": true, "--resume": true, "-r": true, "--continue": true, "-c": true, "--restore": true };
+
+async function startCommand(args: string[]): Promise<void> {
+  const role = args[0];
+  if (!role || role.startsWith("-")) throw new Error("usage: omp-team start <role> [--instance N] [--new] [omp args…]");
+  const rest: string[] = [];
+  let instance: number | undefined;
+  let fresh = false;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--new") fresh = true;
+    else if (a === "--instance") instance = Number(args[++i]);
+    else rest.push(a);
+  }
+  if (rest.some((a) => SESSION_FLAGS[a.split("=")[0]!])) {
+    console.error("omp-team start picks the session itself; use --new for a fresh one");
+    process.exit(2);
+  }
+  const root = requireRoot();
+  const client = new HubClient(root);
+  await client.ensureHub();
+  const plan = await client.post<LaunchPlan>("/launch", { role, instance, fresh });
+  console.error(`omp-team: ${plan.label} ${plan.resumed ? "resumes" : "starts new"} session ${plan.sessionId}`);
+  const child = Bun.spawn(["omp", "--session-id", plan.sessionId, ...rest], {
+    cwd: root,
+    stdio: ["inherit", "inherit", "inherit"],
+    env: { ...process.env, OMP_TEAM_ROLE: role, OMP_TEAM_INSTANCE: String(plan.instance) },
+  });
+  process.exit(await child.exited);
+}
+
+async function sessionsCommand(args: string[]): Promise<void> {
+  const client = new HubClient(requireRoot());
+  await client.ensureHub();
+  const [sub, slot, id] = args;
+  if (sub === "adopt") {
+    if (!slot || !id) throw new Error("usage: omp-team sessions adopt <role>[#N] <session-id>");
+    const { entry } = await client.post<{ entry: RosterView }>("/roster/adopt", { role: slot, sessionId: id });
+    return console.log(`adopted ${entry.sessionId} as ${entry.label}`);
+  }
+  if (sub === "forget") {
+    if (!slot) throw new Error("usage: omp-team sessions forget <role>[#N]");
+    const { ok } = await client.post<{ ok: boolean }>("/roster/forget", { role: slot });
+    return console.log(ok ? `forgot ${slot}'s session` : `${slot} has no session on record`);
+  }
+  if (sub) throw new Error(`unknown sessions command ${sub}\n${USAGE}`);
+  const { roster } = await client.get<{ roster: RosterView[] }>("/roster");
+  if (!roster.length) return console.log("no role sessions on record yet (they are recorded when a role session binds)");
+  for (const e of roster) console.log(`${e.label.padEnd(16)} ${e.sessionId} ${e.at} ${e.live ? `live pid ${e.live}` : "not running"}`);
+}
+
+interface ScheduleLine {
+  id: string;
+  role: string;
+  cron: string;
+  next: string | null;
+  running?: { pid: number; since: string };
+  last?: { at: string; outcome: string; detail: string };
+}
+
+const localTime = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+
+async function schedulesCommand(): Promise<void> {
+  const client = new HubClient(requireRoot());
+  await client.ensureHub();
+  const { schedules } = await client.get<{ schedules: ScheduleLine[] }>("/schedules");
+  if (!schedules.length) return console.log("no schedules (team.jsonc: schedules)");
+  for (const s of schedules) {
+    const last = s.last ? `last ${s.last.outcome} ${localTime(s.last.at)} ${s.last.detail}` : "never ran";
+    console.log(`${s.id.padEnd(14)} ${s.role.padEnd(12)} ${s.cron.padEnd(14)} next ${s.next ? localTime(s.next) : "off"}  ${last}`);
+    if (s.running) console.log(`  running pid ${s.running.pid} since ${localTime(s.running.since)}`);
+  }
+}
+
+async function scheduleCommand(args: string[]): Promise<void> {
+  if (args[0] !== "run" || !args[1]) throw new Error("usage: omp-team schedule run <id>");
+  const client = new HubClient(requireRoot());
+  await client.ensureHub();
+  const { run } = await client.post<{ run: { outcome: string; detail: string } }>(`/schedules/${encodeURIComponent(args[1])}/run`, {});
+  console.log(`${run.outcome}: ${run.detail}`);
+}
+
+async function lockCommand(args: string[]): Promise<void> {
+  const sep = args.indexOf("--");
+  const cmd = sep >= 0 ? args.slice(sep + 1) : [];
+  const opts = sep >= 0 ? args.slice(0, sep) : args;
+  if (!cmd.length) {
+    console.error("usage: omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>");
+    process.exit(2);
+  }
+  const specsJson = flag(opts, "--specs");
+  let specs: LockSpec[];
+  let root = process.cwd();
+  if (specsJson) specs = JSON.parse(specsJson) as LockSpec[];
+  else {
+    const names = opts[0] && !opts[0].startsWith("--") ? opts[0].split(",").filter(Boolean) : [];
+    if (!names.length) {
+      console.error("usage: omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>");
+      process.exit(2);
+    }
+    root = requireRoot();
+    specs = specsFor(loadConfig(root), root, names);
+  }
+  const wait = Number(flag(opts, "--wait") ?? process.env.OMP_TEAM_LOCK_WAIT ?? 1800);
+  const held = new Set((process.env.OMP_TEAM_LOCKS ?? "").split(",").filter(Boolean));
+  let release: () => void;
+  try {
+    release = await acquire(specs, { label: flag(opts, "--label") ?? "human", command: cmd.join(" "), root }, {
+      waitMs: wait * 1000,
+      onWait: (text) => console.error(text),
+      held,
+    });
+  } catch (error) {
+    if (!(error instanceof LockTimeoutError)) throw error;
+    console.error(error.message);
+    process.exit(75);
+  }
+  const env = { ...process.env, OMP_TEAM_LOCKS: [...new Set([...held, ...specs.map((s) => s.resource)])].join(",") };
+  const child = Bun.spawn(cmd, { stdio: ["inherit", "inherit", "inherit"], env });
+  for (const signal of SIGNALS) process.on(signal, () => child.kill(signal));
+  const code = await child.exited;
+  release();
+  process.exit(child.signalCode ? 128 + (constants.signals[child.signalCode as keyof typeof constants.signals] ?? 0) : code);
+}
+
+function locksCommand(): void {
+  const root = requireRoot();
+  const states = readLocks(loadConfig(root), root);
+  if (!states.length) return console.log("no resources configured (team.jsonc: resources)");
+  for (const s of states) {
+    console.log(`${s.resource} (${s.scope}, ${s.holders.length}/${s.capacity})${s.description ? ` — ${s.description}` : ""}`);
+    for (const h of s.holders) console.log(`  slot ${h.slot}: ${h.label} pid ${h.pid} since ${h.since}: ${h.command}`);
+    for (const w of s.waiting) console.log(`  waiting: ${w.label} pid ${w.pid} since ${w.since}: ${w.command}`);
+  }
+}
+
+function flag(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+function requireRoot(cwd = process.cwd()): string {
+  const root = findTeamRoot(cwd);
+  if (!root) {
+    console.error("omp-team: no .agents/team.jsonc here or above. Run: omp-team init");
+    process.exit(1);
+  }
+  return root;
+}
+
+async function serviceCommand(sub: string | undefined): Promise<void> {
+  const root = requireRoot();
+  switch (sub) {
+    case "install": {
+      const h = await installService(root);
+      console.log(`hub service ${serviceName(root)} enabled · board ${h.board ?? "–"}`);
+      if (lingerOff()) console.log(`note: schedules fire only while you are logged in (for runs while logged out: loginctl enable-linger ${process.env.USER ?? "$USER"})`);
+      return;
+    }
+    case "uninstall":
+      return console.log(uninstallService(root) ? "hub service removed" : "no hub service installed");
+    case "status":
+    case undefined: {
+      const s = serviceState(root);
+      return console.log(s.installed ? `${serviceName(root)}: enabled ${s.enabled}, active ${s.active}` : "no hub service installed");
+    }
+    default:
+      throw new Error(`unknown service command ${sub}\n${USAGE}`);
+  }
+}
+
+async function health(client: HubClient): Promise<Health | undefined> {
+  try {
+    return await client.get<Health>("/health");
+  } catch (error) {
+    if (isConnectionError(error)) return undefined;
+    throw error;
+  }
+}
+
+function whoTable(who: WhoResponse): string {
+  const rows = [
+    ...who.sessions.map((s) => `${s.label.padEnd(16)} ${s.busy ? "working" : "idle   "}  pid ${String(s.pid).padEnd(8)} ${s.pending} pending`),
+    ...who.idleRoles.map((r) => `${r.role.padEnd(16)} not running${r.pending ? `  ${r.pending} waiting in inbox` : ""}`),
+  ];
+  return rows.join("\n") || "no roles";
+}
+
+async function ask(rl: Interface, question: string, fallback: string): Promise<string> {
+  const answer = (await rl.question(`${question} [${fallback}] `)).trim();
+  return answer || fallback;
+}
+
+async function init(args: string[]): Promise<void> {
+  let root = resolve(flag(args, "--cwd") ?? process.cwd());
+  let preset = (flag(args, "--preset") ?? "small") as Preset;
+  let trackerDir = flag(args, "--tracker-dir");
+  let implementers = flag(args, "--implementers") ? Number(flag(args, "--implementers")) : undefined;
+  const boardPort = flag(args, "--board-port") ? Number(flag(args, "--board-port")) : undefined;
+  let force = args.includes("--force");
+
+  if (!args.includes("--yes")) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log("omp-team setup — answers in [brackets] are the defaults.\n");
+      const git = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8" });
+      root = resolve(await ask(rl, "Project root", git.status === 0 ? git.stdout.trim() : root));
+      if (existsSync(resolve(root, ".agents/team.jsonc"))) {
+        force = /^y/i.test(await ask(rl, ".agents/team.jsonc exists. Overwrite?", "no"));
+        if (!force) return console.log("Nothing changed.");
+      }
+      console.log("\nPresets:");
+      for (const [name, text] of Object.entries(PRESETS)) console.log(`  ${name.padEnd(8)} ${text}`);
+      preset = (await ask(rl, "Preset", preset)) as Preset;
+      if (!(preset in PRESETS)) throw new Error(`unknown preset ${preset}`);
+      const existing = ["reports/cards", ".agents/cards", "cards"].find((d) => existsSync(resolve(root, d)));
+      trackerDir = await ask(rl, "Card folder (one JSON file per card, the folder is the status)", trackerDir ?? existing ?? "reports/cards");
+      if (/"implementer"\s*:/.test(renderConfig({ root, preset }))) {
+        implementers = Number(await ask(rl, "Implementer sessions that may run at once (1–9)", String(implementers ?? (preset === "small" ? 2 : 1))));
+      }
+    } finally {
+      rl.close();
+    }
+  }
+  if (!(preset in PRESETS)) throw new Error(`unknown preset ${preset} (${Object.keys(PRESETS).join(", ")})`);
+  if (implementers !== undefined && !(implementers >= 1 && implementers <= 9)) throw new Error("--implementers must be 1–9");
+  const report = await runInit({ root, preset, trackerDir, implementers, boardPort, force });
+  console.log(formatReport(report, preset));
+}
+
+async function doctor(): Promise<void> {
+  const root = requireRoot();
+  let failed = false;
+  const line = (ok: boolean, text: string) => {
+    if (!ok) failed = true;
+    console.log(`${ok ? "✓" : "✗"} ${text}`);
+  };
+  line(!!Bun.which("bun"), `bun ${Bun.version} in PATH (runs the hub)`);
+  let config;
+  try {
+    config = loadConfig(root);
+    line(true, `config ${configPath(root)}: ${config.roles.size} roles, ${config.statuses.length} statuses`);
+  } catch (error) {
+    line(false, error instanceof ConfigError ? error.message : String(error));
+  }
+  if (config) {
+    const cards = await countCards(root, config);
+    if ("error" in cards) line(false, `tracker ${config.trackerDir}: ${cards.error}`);
+    else line(true, `tracker ${config.trackerDir}: ${cards.total} cards${cards.total ? ` (${Object.entries(cards.byStatus).map(([s, n]) => `${s} ${n}`).join(", ")})` : ""}`);
+    for (const def of config.roles.values()) {
+      if (def.prompt) line(existsSync(resolve(root, def.prompt)), `prompt of ${def.name}: ${def.prompt}`);
+    }
+    const state = stateDir(root, config.stateDir);
+    const ignored = spawnSync("git", ["check-ignore", "-q", resolve(state, "hub.pid")], { cwd: root }).status === 0;
+    const inGit = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: root }).status === 0;
+    if (inGit) line(ignored, `state dir ${config.stateDir ?? ".team"}/ is git-ignored`);
+    for (const dir of lockDirs(config, root)) {
+      try {
+        mkdirSync(dir, { recursive: true });
+        const probe = join(dir, `.probe.${process.pid}`);
+        writeFileSync(probe, "");
+        rmSync(probe);
+        line(true, `locks: ${dir} writable`);
+      } catch (error) {
+        line(false, `locks: ${dir} not writable: ${(error as Error).message}`);
+      }
+    }
+  }
+  const service = serviceState(root);
+  if (service.installed) line(service.active === "active", `hub service ${serviceName(root)}: ${service.enabled}, ${service.active}`);
+  else if (config?.schedules.size) console.log("· no hub service: schedules fire only while a hub runs (omp-team service install)");
+  if (Bun.which("omp-team")) line(true, "omp-team on PATH");
+  else console.log(`· omp-team not on PATH (scripts call it): ln -s ${PLUGIN_DIR}/src/cli.ts ~/.local/bin/omp-team`);
+  const client = new HubClient(root);
+  const h = await health(client);
+  if (h) {
+    line(!h.configError && !h.trackerError, `hub v${h.version} running · board ${h.board ?? "–"}${h.configError ? ` · config: ${h.configError}` : ""}${h.trackerError ? ` · tracker: ${h.trackerError}` : ""}`);
+  } else console.log("· hub not running (starts with the first role session, or: omp-team hub start)");
+  const plugins = spawnSync("omp", ["plugin", "list"], { encoding: "utf8", timeout: 20_000 });
+  if (plugins.status === 0) line(/omp-team/.test(plugins.stdout), `omp plugin omp-team installed${/omp-team/.test(plugins.stdout) ? "" : ` (run: omp plugin link ${PLUGIN_DIR})`}`);
+  else console.log("· omp not found in PATH (cannot check the plugin)");
+  if (failed) process.exit(1);
+}
+
+async function hubCommand(sub: string | undefined): Promise<void> {
+  const root = requireRoot();
+  const client = new HubClient(root);
+  const unit = existsSync(serviceFile(root));
+  switch (sub) {
+    case "run": {
+      const out = spawnSync("bun", [HUB_MAIN, "--root", root], { stdio: "inherit" });
+      process.exit(out.status ?? 1);
+      break;
+    }
+    case "start": {
+      const h = await client.ensureHub();
+      console.log(`hub v${h.version} · socket ${h.socket} · board ${h.board ?? "–"}`);
+      break;
+    }
+    case "stop":
+      if (unit) {
+        try {
+          serviceVerb(root, "stop");
+          console.log(`hub stopped (${serviceName(root)})`);
+        } catch (error) {
+          // A live role session saw the hub go and started the unit again, which cancels the stop job.
+          if (!/canceled/.test((error as Error).message)) throw error;
+          console.log(`hub stopped; live role sessions started it again (${serviceName(root)})`);
+        }
+      } else console.log((await stopHub(root)) ? "hub stopped" : "hub not running");
+      break;
+    case "restart": {
+      if (unit) serviceVerb(root, "restart");
+      else await stopHub(root);
+      const h = unit ? await waitHealthy(root) : await client.ensureHub();
+      console.log(`hub v${h.version} restarted · board ${h.board ?? "–"} (sessions re-register on their own)`);
+      break;
+    }
+    case "status":
+    case undefined: {
+      const h = await health(client);
+      if (!h) return console.log("hub not running");
+      console.log(JSON.stringify(h, null, 2));
+      break;
+    }
+    default:
+      throw new Error(`unknown hub command ${sub}\n${USAGE}`);
+  }
+}
+
+async function main(): Promise<void> {
+  const [command, ...args] = process.argv.slice(2);
+  switch (command) {
+    case "init":
+      return init(args);
+    case "start":
+      return startCommand(args);
+    case "sessions":
+      return sessionsCommand(args);
+    case "board": {
+      const h = await new HubClient(requireRoot()).ensureHub();
+      console.log(h.board ?? "board not served");
+      if (args.includes("--open") && h.board) spawnSync("xdg-open", [h.board], { stdio: "ignore" });
+      return;
+    }
+    case "who": {
+      const client = new HubClient(requireRoot());
+      await client.ensureHub();
+      return console.log(whoTable(await client.get<WhoResponse>("/who")));
+    }
+    case "contract": {
+      const role = args[0];
+      if (!role) throw new Error("usage: omp-team contract <role> [--instance N]");
+      const root = requireRoot();
+      const config = loadConfig(root);
+      if (!config.roles.has(role)) throw new Error(`unknown role ${role} (roles: ${[...config.roles.keys()].join(", ")})`);
+      return void process.stdout.write(renderContract(config, root, { role, instance: Number(flag(args, "--instance") ?? 1) }));
+    }
+    case "doctor":
+      return doctor();
+    case "hub":
+      return hubCommand(args[0]);
+    case "service":
+      return serviceCommand(args[0]);
+    case "schedules":
+      return schedulesCommand();
+    case "schedule":
+      return scheduleCommand(args);
+    case "lock":
+      return lockCommand(args);
+    case "locks":
+      return locksCommand();
+    case undefined:
+    case "help":
+    case "--help":
+    case "-h":
+      return void console.log(USAGE);
+    default:
+      throw new Error(`unknown command ${command}\n${USAGE}`);
+  }
+}
+
+main().catch((error: unknown) => {
+  // Hub errors already read "team: …".
+  console.error(error instanceof HubError ? error.message : `omp-team: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});

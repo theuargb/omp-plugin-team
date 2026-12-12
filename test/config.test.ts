@@ -1,0 +1,54 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { ConfigError, parseConfig } from "../src/config/load.ts";
+import { presetFile, STARTER, starterConfig } from "./helpers.ts";
+
+describe("config", () => {
+  test("starter config loads", () => {
+    const config = starterConfig();
+    expect([...config.roles.keys()]).toEqual(["director", "implementer", "review", "qa", "business", "insights", "upstream", "deploy"]);
+    expect(config.instanceLimit("implementer")).toBe(3);
+    expect(config.roleOfPrefix.get("BF")).toBe("business");
+    expect(config.statuses).toHaveLength(15);
+  });
+
+  for (const preset of ["small", "solo"]) {
+    test(`${preset} preset loads`, () => {
+      const text = readFileSync(presetFile(preset), "utf8");
+      expect(parseConfig(text).roles.size).toBeGreaterThan(1);
+    });
+  }
+
+  test("a transition naming an unknown status fails with its path", () => {
+    const text = readFileSync(STARTER, "utf8").replace('"to": ["changes", "fixed"]', '"to": ["changes", "merged"]');
+    expect(() => parseConfig(text)).toThrow(ConfigError);
+    expect(() => parseConfig(text)).toThrow(/transitions\[\d+\]\.to\[1\]: unknown status "merged"/);
+  });
+
+  test("policy rules are cross-checked", () => {
+    const base = readFileSync(STARTER, "utf8");
+    const withRule = (rule: string) => base.replace('"policy": [', `"policy": [ ${rule},`);
+    expect(() => parseConfig(withRule('{ "match": "(", "lock": "machine-heavy" }'))).toThrow(/policy\[0\]\.match: invalid regex/);
+    expect(() => parseConfig(withRule('{ "match": "x", "lock": "nope" }'))).toThrow(/policy\[0\]\.lock: unknown resource "nope"/);
+    expect(() => parseConfig(withRule('{ "match": "x" }'))).toThrow(/policy\[0\]: a rule needs allow, mainOnly or lock/);
+    expect(() => parseConfig(withRule('{ "match": "x", "allow": ["ghost"] }'))).toThrow(/policy\[0\]\.allow\[0\]: unknown role "ghost"/);
+  });
+
+  test("schedules are cross-checked", () => {
+    const base = readFileSync(STARTER, "utf8");
+    const withSchedule = (body: string) => base.replace('"schedules": {', `"schedules": { "x": ${body},`);
+    expect(() => parseConfig(withSchedule('{ "role": "nope", "cron": "0 1 * * *", "prompt": "p" }'))).toThrow(/schedules\.x\.role: unknown role "nope"/);
+    expect(() => parseConfig(withSchedule('{ "role": "qa", "cron": "0 1 * *", "prompt": "p" }'))).toThrow(/schedules\.x\.cron: cron: expected 5 fields/);
+    expect(() => parseConfig(withSchedule('{ "role": "qa", "cron": "0 0 30 2 *", "prompt": "p" }'))).toThrow(/schedules\.x\.cron: cron: never fires/);
+    expect(() => parseConfig(withSchedule('{ "role": "owner", "cron": "0 1 * * *", "prompt": "p" }'))).toThrow(/schedules\.x\.role/);
+  });
+
+  test("owner is reserved", () => {
+    const text = readFileSync(STARTER, "utf8").replace('"director": { "tag"', '"owner": { "tag"');
+    expect(() => parseConfig(text)).toThrow(/"owner" is reserved/);
+  });
+
+  test("JSONC syntax errors report line and column", () => {
+    expect(() => parseConfig('{ "version": 1,, }', "team.jsonc")).toThrow(/team\.jsonc:1:\d+ /);
+  });
+});

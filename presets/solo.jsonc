@@ -1,0 +1,48 @@
+// omp-team config: one implementer and one reviewer; the owner files and closes cards on the board.
+// Reference: README.md "Config".
+{
+  "version": 1,
+  "tracker": { "kind": "fs", "dir": "reports/cards" },
+  "stateDir": ".team",
+
+  "roles": {
+    "implementer": { "tag": "AGENT", "emoji": "🔁", "prompt": ".agents/prompts/agent-implementer.md", "description": "Codes, never commits" },
+    "review": { "tag": "REVIEW", "emoji": "🕵️", "prompt": ".agents/prompts/agent-review.md", "description": "Reviews and is the only committer" }
+  },
+
+  "prefixes": { "T": "implementer", "R": "review" },
+
+  "statuses": [
+    { "id": "open", "description": "filed, waiting to be taken" },
+    { "id": "in-progress", "description": "the implementer works on it" },
+    { "id": "handed-off", "description": "the change is with review" },
+    { "id": "changes", "description": "review sent it back" },
+    { "id": "fixed", "description": "committed" },
+    { "id": "low", "description": "valid, low priority" },
+    { "id": "wontfix", "description": "closed on the owner's word" }
+  ],
+
+  "transitions": [
+    { "by": ["implementer"], "from": ["open", "changes"], "to": ["in-progress"] },
+    { "by": ["implementer"], "from": ["in-progress"], "to": ["handed-off", "open"] },
+    { "by": ["review"], "from": ["handed-off"], "to": ["changes", "fixed"] },
+    { "by": ["review"], "from": "*", "to": ["open", "low"], "when": { "own": true } }
+  ],
+
+  "create": [
+    { "by": ["implementer", "review"], "status": ["open", "low"] }
+  ],
+
+  "nextOwner": [
+    { "status": "open", "role": "$assignee" },
+    { "status": "open", "role": "implementer" },
+    { "status": "changes", "role": "implementer" },
+    { "status": "handed-off", "role": "review" }
+  ],
+
+  "verbs": {
+    "REVIEW": { "to": ["review"], "from": ["implementer"], "args": "<slug>", "description": "a change is ready for review" },
+    "CHANGES": { "from": ["review"], "args": "<slug>", "description": "review sends the change back" },
+    "COMMITTED": { "from": ["review"], "args": "<sha>", "description": "the change is committed" }
+  }
+}

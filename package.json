@@ -1,0 +1,27 @@
+{
+  "name": "omp-team",
+  "version": "0.1.0",
+  "description": "Team of role agents for oh-my-pi: role-bound sessions, a card workflow engine, role-addressed messaging and a board",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "omp": {
+    "extensions": ["./src/extension/index.ts"]
+  },
+  "bin": {
+    "omp-team": "./src/cli.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.5.1",
+    "@types/bun": "latest",
+    "typescript": "^5.9.0"
+  }
+}

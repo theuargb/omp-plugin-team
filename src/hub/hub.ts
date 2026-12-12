@@ -1,0 +1,737 @@
+// The hub: one process per team root. Owns the config (hot-reloaded), the tracker, live sessions, the durable inbox and
+// the wake router. Every card change goes through the workflow engine with the actor taken from the session key.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, statSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ConfigError, loadConfig, OWNER } from "../config/load.ts";
+import type { CompiledConfig, ScheduleDef } from "../config/schema.ts";
+import { labelOf, renderContract, titlePrefix } from "../contract/render.ts";
+import { configPath, hubFiles, stateDir } from "../shared/paths.ts";
+import { Mutex } from "../shared/mutex.ts";
+import { isoNow } from "../shared/time.ts";
+import { readLocks, specsFor } from "../locks/locks.ts";
+import { decide, isLockWrapped, lockCommand } from "../policy/policy.ts";
+import { Scheduler } from "../schedule/scheduler.ts";
+import type {
+  Delivery,
+  Health,
+  LaunchPlan,
+  PolicyCheckRequest,
+  PolicyCheckResponse,
+  RegisterRequest,
+  RegisterResponse,
+  RosterView,
+  SendResponse,
+  WhoResponse,
+} from "../shared/protocol.ts";
+import { createFsTracker } from "../tracker/fs.ts";
+import { type Tracker, TrackerError } from "../tracker/types.ts";
+import { matches } from "../workflow/conditions.ts";
+import {
+  type CreateInput,
+  nextOwner,
+  parseRecipient,
+  planComment,
+  planCreate,
+  planMove,
+  planUpdate,
+  resolvePrefix,
+} from "../workflow/engine.ts";
+import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
+import { HttpError } from "./errors.ts";
+import { type CardEvent, EventLog } from "./events.ts";
+import { Inbox } from "./inbox.ts";
+import { Notifier } from "./notify.ts";
+import { leaseHeld, ompPath } from "./omp.ts";
+import { listPrompts, savePrompt } from "./prompts.ts";
+import { deleteRun, readRuns } from "./reports.ts";
+import { Roster } from "./roster.ts";
+import { Router, stateKey } from "./router.ts";
+import { pidAlive, Sessions } from "./sessions.ts";
+
+export const OWNER_ACTOR: Actor = { role: OWNER, instance: 0 };
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
+
+export interface HubOptions {
+  /** Write inbox/acks/router state under the state dir (off in some tests). Default true. */
+  persist?: boolean;
+  isAlive?: (pid: number) => boolean;
+  version?: string;
+}
+
+export interface MoveInput {
+  id: string;
+  to: string;
+  note: string;
+  assignee?: string | null;
+  expectAt?: string;
+}
+
+export class Hub {
+  /** Last good config; undefined only when the hub started with a broken file. */
+  config?: CompiledConfig;
+  configError?: string;
+  trackerError?: string;
+  private trackerOrUndefined?: Tracker;
+  readonly sessions: Sessions;
+  readonly inbox: Inbox;
+  readonly router: Router;
+  readonly events: EventLog;
+  readonly roster: Roster;
+  readonly scheduler: Scheduler;
+  readonly notifier: Notifier;
+  readonly mutex = new Mutex();
+  readonly version: string;
+  boardUrl?: string;
+  socket?: string;
+  private configMtime = 0;
+  private lastScan = "";
+  private dirty = true;
+  private listeners = new Set<() => void>();
+  /** State key of each card as the hub last wrote it; a different key seen by the router is an external change. */
+  private lastWrite = new Map<string, string>();
+  private lastLocks = "";
+
+  constructor(
+    readonly root: string,
+    options: HubOptions = {},
+  ) {
+    this.version = options.version ?? "0.0.0";
+    this.reloadConfig(true);
+    const files = hubFiles(stateDir(root, this.config?.stateDir));
+    const persist = options.persist ?? true;
+    this.sessions = new Sessions(() => this.requireConfig(), options.isAlive);
+    this.inbox = new Inbox(this.sessions, persist ? { inbox: files.inbox, acks: files.acks } : undefined);
+    this.router = new Router(persist ? files.router : undefined);
+    this.events = new EventLog(persist ? files.events : undefined);
+    this.roster = new Roster(persist ? files.roster : undefined);
+    this.notifier = new Notifier(root, () => this.config);
+    this.scheduler = new Scheduler(
+      {
+        now: () => new Date(),
+        deliver: (role, content) => this.deliverScheduled(role, content),
+        launch: (def, prompt, log) => this.launchHeadless(def, prompt, log),
+        notify: (title, text) => this.notify("schedule", title, text),
+        changed: () => this.changed(),
+        isAlive: options.isAlive ?? pidAlive,
+      },
+      { state: persist ? files.schedules : undefined, runs: persist ? files.runs : join(tmpdir(), "omp-team-runs") },
+    );
+  }
+
+  notify(kind: "owner-ping" | "schedule" | "stuck", title: string, text: string): void {
+    this.notifier.send(kind, title, text);
+    this.changed();
+  }
+
+  /** A scheduled prompt for a live session of `role` (as a wake-up); undefined when none runs. */
+  private deliverScheduled(role: string, content: string): string | undefined {
+    const live = this.sessions.ofRole(role);
+    if (!live.length) return undefined;
+    this.inbox.enqueue({ to: { role }, kind: "wake", content });
+    this.changed();
+    return labelOf(this.requireConfig(), role, live[0]!.instance);
+  }
+
+  /** Runs a schedule's prompt headless (omp -p) in the role's own session, output appended to `log`. */
+  private launchHeadless(def: ScheduleDef, prompt: string, log: string): { pid: number; exited: Promise<number> } {
+    const omp = ompPath();
+    if (!omp) throw new Error("omp not found on the hub's PATH");
+    let plan: LaunchPlan;
+    try {
+      plan = this.launchPlan(def.role, {});
+    } catch (error) {
+      throw new Error((error as Error).message);
+    }
+    const fd = openSync(log, "a");
+    const child = spawn(omp, ["-p", "--session-id", plan.sessionId, "--auto-approve", "--wait-async", "--max-time", def.maxTime, prompt], {
+      cwd: this.root,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: { ...process.env, OMP_TEAM_ROLE: def.role, OMP_TEAM_INSTANCE: String(plan.instance) },
+    });
+    closeSync(fd);
+    if (!child.pid) throw new Error("failed to start omp");
+    child.unref();
+    const exited = new Promise<number>((resolve) => {
+      child.on("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+      child.on("error", () => resolve(127));
+    });
+    return { pid: child.pid, exited };
+  }
+
+  /** Subscribes to "something the board shows changed"; returns the unsubscribe function. */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  changed(): void {
+    for (const fn of this.listeners) {
+      try {
+        fn();
+      } catch {
+        // a closed stream; its abort handler unsubscribes
+      }
+    }
+  }
+
+  get tracker(): Tracker {
+    if (!this.trackerOrUndefined) throw new HttpError(503, `team: config invalid: ${this.configError}`);
+    return this.trackerOrUndefined;
+  }
+
+  /** Re-reads team.jsonc when it changed; a broken file keeps the last good config and sets `configError`. */
+  reloadConfig(force = false): void {
+    const file = configPath(this.root);
+    let mtime = 0;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      // Missing file: loadConfig reports it.
+    }
+    if (!force && mtime === this.configMtime) return;
+    this.configMtime = mtime;
+    try {
+      const config = loadConfig(this.root);
+      this.config = config;
+      this.configError = undefined;
+      // The tracker validates against the config's statuses and prefixes: rebuild it on every change.
+      this.trackerOrUndefined = createFsTracker(this.root, config);
+      this.dirty = true;
+      if (!force) this.changed();
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      const fresh = this.configError !== error.message;
+      this.configError = error.message;
+      if (fresh && !force) this.changed();
+    }
+  }
+
+  requireConfig(): CompiledConfig {
+    if (!this.config) throw new HttpError(503, `team: config invalid: ${this.configError}`);
+    return this.config;
+  }
+
+  /** Periodic work: config reload, session sweep, router tick. */
+  async tick(): Promise<void> {
+    this.reloadConfig();
+    if (this.sessions.sweep().length) {
+      this.inbox.rebalance();
+      this.changed();
+    }
+    await this.route();
+    if (this.config) {
+      this.scheduler.tick(this.config);
+      this.checkStuck(this.config);
+    }
+    if (this.config?.resources.size) {
+      const locks = JSON.stringify(readLocks(this.config, this.root));
+      if (locks !== this.lastLocks) {
+        this.lastLocks = locks;
+        this.changed();
+      }
+    }
+  }
+
+  private checkStuck(config: CompiledConfig): void {
+    const minutes = config.notify.stuckMinutes;
+    if (!minutes) return;
+    for (const s of this.sessions.all()) {
+      if (!s.busy || s.stuckNotified || s.busySince === undefined || Date.now() - s.busySince < minutes * 60_000) continue;
+      s.stuckNotified = true;
+      const since = new Date(s.busySince).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      this.notify("stuck", `${labelOf(config, s.role, s.instance)} busy for ${minutes} min`, `still working since ${since}; check its session`);
+    }
+  }
+
+  /** Runs the router when the tracker changed (or a hub write happened). */
+  route(): Promise<void> {
+    return this.mutex.run(async () => {
+      const config = this.config;
+      if (!config) return;
+      try {
+        const scan = await this.tracker.scan();
+        if (scan === this.lastScan && !this.dirty) return;
+        const cards = await this.tracker.list();
+        this.router.tick(config, cards, this.sessions, this.inbox, (card, previous) => {
+          if (this.lastWrite.get(card.id) === stateKey(card)) return;
+          this.events.append({
+            at: card.at,
+            actor: card.by ?? "?",
+            op: "external",
+            id: card.id,
+            from: previous?.split("@")[0],
+            to: card.status,
+            note: card.note,
+          });
+        });
+        this.lastScan = scan;
+        this.dirty = false;
+        this.trackerError = undefined;
+        this.changed();
+      } catch (error) {
+        if (!(error instanceof TrackerError)) throw error;
+        const fresh = this.trackerError !== error.message;
+        this.trackerError = error.message;
+        if (fresh) this.changed();
+      }
+    });
+  }
+
+  health(): Health {
+    return {
+      version: this.version,
+      root: this.root,
+      socket: this.socket ?? "",
+      board: this.boardUrl,
+      configError: this.configError,
+      trackerError: this.trackerError,
+    };
+  }
+
+  // ---- sessions
+
+  register(req: RegisterRequest): RegisterResponse {
+    const config = this.requireConfig();
+    const session = this.sessions.register(req);
+    this.roster.set(session.role, session.instance, req.sessionId);
+    this.inbox.rebalance();
+    this.changed();
+    return {
+      key: session.key,
+      instance: session.instance,
+      label: labelOf(config, session.role, session.instance),
+      titlePrefix: titlePrefix(config, session.role, session.instance),
+      trackerDir: config.trackerDir,
+    };
+  }
+
+  /** Which instance and omp session a launch of `role` opens: the roster's session for the slot, or a fresh id. */
+  launchPlan(role: string, opts: { instance?: number; fresh?: boolean } = {}): LaunchPlan {
+    const config = this.requireConfig();
+    const limit = config.instanceLimit(role);
+    if (!limit) throw new HttpError(404, `team: unknown role ${role}`);
+    let instance = opts.instance;
+    if (instance !== undefined) {
+      if (!Number.isInteger(instance) || instance < 1 || instance > limit) throw new HttpError(400, `team: ${role} has instances 1–${limit}`);
+      const live = this.sessions.instance(role, instance);
+      if (live) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is already running (pid ${live.pid})`);
+    } else {
+      for (let n = 1; n <= limit && instance === undefined; n++) if (!this.sessions.instance(role, n)) instance = n;
+      if (instance === undefined) {
+        const one = this.sessions.instance(role, 1);
+        throw new HttpError(409, limit === 1 && one ? `team: ${role} is already running (pid ${one.pid})` : `team: all ${limit} ${role} instances are running`);
+      }
+    }
+    const label = labelOf(config, role, instance);
+    const entry = this.roster.get(role, instance);
+    if (opts.fresh || !entry) return { role, instance, label, sessionId: randomUUID(), resumed: false };
+    const omp = ompPath();
+    if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    if (leaseHeld(omp, [entry.sessionId]).has(entry.sessionId)) {
+      throw new HttpError(409, `team: ${label}'s session ${entry.sessionId} is open in another omp process; close it there, or start with --new`);
+    }
+    return { role, instance, label, sessionId: entry.sessionId, resumed: true };
+  }
+
+  rosterView(): RosterView[] {
+    const config = this.requireConfig();
+    return this.roster.all().map((e) => ({
+      ...e,
+      label: labelOf(config, e.role, e.instance),
+      live: this.sessions.instance(e.role, e.instance)?.pid ?? null,
+    }));
+  }
+
+  private slotOf(text: string): { role: string; instance: number } {
+    const config = this.requireConfig();
+    let to: { role: string; instance?: number };
+    try {
+      to = parseRecipient(config, text);
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message);
+    }
+    if (to.role === OWNER) throw new HttpError(400, "team: the owner has no role session");
+    return { role: to.role, instance: to.instance ?? 1 };
+  }
+
+  /** Makes `sessionId` the session a role slot resumes (e.g. a session started before the team existed). */
+  adoptSession(text: string, sessionId: string): RosterView {
+    const config = this.requireConfig();
+    const { role, instance } = this.slotOf(text);
+    if (!SESSION_ID.test(sessionId)) throw new HttpError(400, "team: session ids are lowercase UUIDs");
+    const live = this.sessions.instance(role, instance);
+    if (live && live.sessionId !== sessionId) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is running another session; stop it first`);
+    this.roster.set(role, instance, sessionId);
+    this.changed();
+    return this.rosterView().find((e) => e.role === role && e.instance === instance)!;
+  }
+
+  forgetSession(text: string): boolean {
+    const { role, instance } = this.slotOf(text);
+    const done = this.roster.forget(role, instance);
+    if (done) this.changed();
+    return done;
+  }
+
+  unregister(key: string): void {
+    if (this.sessions.drop(key)) {
+      this.inbox.rebalance();
+      this.changed();
+    }
+  }
+
+  setBusy(key: string, busy: boolean): void {
+    const session = this.sessions.get(key);
+    if (session.busy === busy) return;
+    session.busy = busy;
+    session.busySince = busy ? Date.now() : undefined;
+    if (busy) session.stuckNotified = false;
+    this.changed();
+  }
+
+  async poll(key: string, timeoutMs: number, signal?: AbortSignal): Promise<Delivery[]> {
+    const session = this.sessions.get(key);
+    session.polls++;
+    const deadline = Date.now() + Math.max(0, Math.min(timeoutMs, 60_000));
+    try {
+      for (;;) {
+        const items = this.inbox.take(session);
+        if (items.length) return items.map((i) => ({ id: i.id, kind: i.kind, content: i.content }));
+        const left = deadline - Date.now();
+        if (left <= 0 || signal?.aborted || !this.sessions.all().includes(session)) return [];
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const done = () => {
+          clearTimeout(timer);
+          session.waiters.delete(done);
+          signal?.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, left);
+        session.waiters.add(done);
+        signal?.addEventListener("abort", done);
+        await promise;
+      }
+    } finally {
+      session.polls--;
+      session.lastSeen = Date.now();
+    }
+  }
+
+  ack(key: string, ids: string[]): void {
+    this.inbox.ack(this.sessions.get(key), ids);
+    if (ids.length) this.changed();
+  }
+
+  actorOf(key: string | null | undefined): Actor {
+    const session = this.sessions.get(key);
+    return { role: session.role, instance: session.instance };
+  }
+
+  /** Machine policy for one bash call: allow, block, or the command rewritten to run under its locks. */
+  checkPolicy(req: PolicyCheckRequest): PolicyCheckResponse {
+    const config = this.requireConfig();
+    const actor = req.key ? this.actorOf(req.key) : OWNER_ACTOR;
+    const label = `${actor.role === OWNER ? OWNER : labelOf(config, actor.role, actor.instance)}${req.sub ? " (sub)" : ""}`;
+    const decision = decide(config, { ...actor, label, sub: req.sub === true }, req.command);
+    if (decision.action === "block") return decision;
+    if (decision.action === "allow" || isLockWrapped(req.command, process.execPath, CLI_PATH)) return { action: "allow" };
+    return {
+      action: "rewrite",
+      command: lockCommand(specsFor(config, this.root, decision.resources), label, req.command, process.execPath, CLI_PATH),
+    };
+  }
+
+  contract(key: string): string {
+    return renderContract(this.requireConfig(), this.root, this.actorOf(key));
+  }
+
+  who(): WhoResponse {
+    const config = this.requireConfig();
+    const sessions = this.sessions
+      .all()
+      .sort((a, b) => a.role.localeCompare(b.role) || a.instance - b.instance)
+      .map((s) => ({
+        label: labelOf(config, s.role, s.instance),
+        role: s.role,
+        instance: s.instance,
+        pid: s.pid,
+        busy: s.busy,
+        pending: this.inbox.forSession(s).length,
+      }));
+    const live = new Set(sessions.map((s) => s.role));
+    const idleRoles = [...config.roles.keys()].filter((r) => !live.has(r)).map((role) => ({ role, pending: this.inbox.pendingForRole(role) }));
+    return { sessions, idleRoles };
+  }
+
+  // ---- cards
+
+  private async load(id: string): Promise<Card> {
+    const card = await this.tracker.get(id);
+    if (!card) throw new HttpError(404, `team: no card ${id}`);
+    return card;
+  }
+
+  /** Runs a card write under the mutex and routes right after. */
+  private async write<T>(fn: (config: CompiledConfig) => Promise<T>): Promise<T> {
+    const config = this.requireConfig();
+    const result = await this.mutex.run(() => fn(config));
+    this.dirty = true;
+    await this.route(); // dirty: the router runs and notifies the board
+    return result;
+  }
+
+  /** Records a hub write in the card history. */
+  private record(config: CompiledConfig, actor: Actor, card: Card, event: Omit<CardEvent, "at" | "actor" | "id">): void {
+    this.lastWrite.set(card.id, stateKey(card));
+    this.events.append({ at: isoNow(), actor: labelOf(config, actor.role, actor.instance), id: card.id, ...event });
+  }
+
+  createCard(actor: Actor, input: CreateInput): Promise<Card> {
+    return this.write(async (config) => {
+      const prefix = resolvePrefix(config, actor, input.prefix);
+      const id = await this.tracker.nextId(prefix);
+      const card = planCreate(config, actor, input, id);
+      await this.tracker.write(card);
+      this.record(config, actor, card, { op: "create", to: card.status, note: card.note });
+      return card;
+    });
+  }
+
+  moveCard(actor: Actor, input: MoveInput): Promise<Card> {
+    return this.write(async (config) => {
+      const card = await this.load(input.id);
+      if (input.expectAt !== undefined && input.expectAt !== card.at) {
+        throw new HttpError(409, `team: ${card.id} changed since you read it (now ${card.status} by ${card.by} at ${card.at}); re-read and retry`);
+      }
+      const next = planMove(config, actor, card, input.to, input.note, input.assignee);
+      await this.tracker.write(next, card.status);
+      this.record(config, actor, next, { op: "move", from: card.status, to: next.status, note: next.note });
+      return next;
+    });
+  }
+
+  commentCard(actor: Actor, id: string, text: string, to?: string[]): Promise<Card> {
+    return this.write(async (config) => {
+      const card = await this.load(id);
+      const next = planComment(config, actor, card, text, to);
+      await this.tracker.write(next);
+      this.record(config, actor, next, { op: "comment", recipients: to?.length ? to : undefined });
+      if (to?.includes(OWNER) && actor.role !== OWNER) {
+        const flat = text.replace(/\s*\r?\n\s*/g, " ");
+        this.notify("owner-ping", `${labelOf(config, actor.role, actor.instance)} on ${card.id}`, `${String(card.title ?? "")}: ${flat.length > 300 ? `${flat.slice(0, 300)}…` : flat}`);
+      }
+      return next;
+    });
+  }
+
+  updateCard(actor: Actor, id: string, set?: Record<string, unknown>, unset?: string[], note?: string, expectAt?: string): Promise<Card> {
+    return this.write(async (config) => {
+      const card = await this.load(id);
+      if (expectAt !== undefined && expectAt !== card.at) {
+        throw new HttpError(409, `team: ${card.id} changed since you read it (now ${card.status} by ${card.by} at ${card.at}); re-read and retry`);
+      }
+      const next = planUpdate(config, actor, card, set, unset, note);
+      await this.tracker.write(next);
+      this.record(config, actor, next, { op: "update", fields: [...Object.keys(set ?? {}), ...(unset ?? [])], note });
+      return next;
+    });
+  }
+
+  async getCard(id: string): Promise<Card> {
+    this.requireConfig();
+    return this.load(id);
+  }
+
+  async listCards(filter: { status?: string; prefix?: string; assignee?: string; limit?: number }): Promise<{ cards: Card[]; total: number }> {
+    this.requireConfig();
+    const all = (await this.tracker.list()).filter(
+      (c) =>
+        (!filter.status || c.status === filter.status) &&
+        (!filter.prefix || c.id.startsWith(`${filter.prefix}-`)) &&
+        (!filter.assignee || c.assignee === filter.assignee),
+    );
+    all.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return { cards: all.slice(0, filter.limit ?? 50), total: all.length };
+  }
+
+  /** Cards waiting on the session's role (and instance), oldest first, plus its undelivered inbox items. */
+  async queue(key: string): Promise<{ cards: Card[]; pending: { kind: string; content: string }[] }> {
+    const config = this.requireConfig();
+    const session = this.sessions.get(key);
+    const cards = (await this.tracker.list()).filter((c) => {
+      if (nextOwner(config, c)?.role !== session.role) return false;
+      const n = c.actors?.[session.role];
+      return n === undefined || n === session.instance || !this.sessions.instance(session.role, n);
+    });
+    cards.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    return { cards, pending: this.inbox.forSession(session).map((i) => ({ kind: i.kind, content: i.content })) };
+  }
+
+  // ---- messaging
+
+  send(from: Actor, input: { to: string; verb?: string; text: string; card?: string }): SendResponse {
+    const config = this.requireConfig();
+    if (!input.text?.trim() && !input.verb) throw new HttpError(400, "team: a message needs text or a verb");
+    let to: { role: string; instance?: number };
+    try {
+      to = parseRecipient(config, input.to);
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message);
+    }
+    if (to.role === OWNER) throw new HttpError(400, 'team: the owner has no session; comment on a card with to: ["owner"]');
+    if (input.verb) {
+      const verb = config.raw.verbs?.[input.verb];
+      if (!verb) throw new HttpError(400, `team: unknown verb ${input.verb} (verbs: ${Object.keys(config.raw.verbs ?? {}).join(", ") || "none"})`);
+      if (verb.from && !verb.from.includes(from.role) && from.role !== OWNER) {
+        throw new HttpError(400, `team: only ${verb.from.join(", ")} send ${input.verb}`);
+      }
+      if (verb.to && !verb.to.includes(to.role)) throw new HttpError(400, `team: ${input.verb} goes to ${verb.to.join(", ")}, not ${to.role}`);
+    }
+    const fromLabel = labelOf(config, from.role, from.instance);
+    const toLabel = labelOf(config, to.role, to.instance);
+    const body = `${input.verb ? `${input.verb} ` : ""}${input.text?.trim() ?? ""}`.trim();
+    const content =
+      `[team] ${fromLabel} → ${toLabel}: ${body}${input.card ? ` (card ${input.card})` : ""}\n` +
+      (from.role === OWNER
+        ? "This is the owner (the human); answer in this session."
+        : `Reply with team_send to "${fromLabel}" only when they need an answer or a result; never just to acknowledge.`);
+    this.inbox.enqueue({ to, kind: "message", content, card: input.card });
+    this.changed();
+    const live = to.instance !== undefined ? this.sessions.instance(to.role, to.instance) : this.sessions.ofRole(to.role)[0];
+    if (live) return { status: "delivered", detail: `delivered to ${labelOf(config, live.role, live.instance)}` };
+    const pending = this.inbox.pendingForRole(to.role);
+    return { status: "queued", detail: `no live ${toLabel} session; it gets this when one starts (${pending} pending)` };
+  }
+
+  // ---- board
+
+  async board() {
+    const config = this.requireConfig();
+    let cards: Card[] = [];
+    try {
+      cards = await this.tracker.list();
+      this.trackerError = undefined;
+    } catch (error) {
+      if (!(error instanceof TrackerError)) throw error;
+      this.trackerError = error.message;
+    }
+    const placed = cards.map((card) => {
+      const column = config.columns.find((col) => col.statuses.some((e) => e.status === card.status && matches(config, e.when, card)));
+      const drops: Record<string, string | null> = {};
+      for (const col of config.columns) {
+        const rule = (col.drop ?? col.statuses).find((e) => matches(config, e.when, card));
+        drops[col.id] = rule?.status ?? null;
+      }
+      const last = Array.isArray(card.comments) ? card.comments.at(-1) : undefined;
+      return {
+        ...card,
+        next: nextOwner(config, card)?.role ?? null,
+        column: column?.id ?? null,
+        drops,
+        ownerPing: !!last && last.by !== OWNER && Array.isArray(last.to) && last.to.includes(OWNER),
+      };
+    });
+    return {
+      root: this.root,
+      trackerDir: config.trackerDir,
+      trackerError: this.trackerError,
+      configError: this.configError,
+      columns: config.columns.map((c) => ({ id: c.id, label: c.label })),
+      statuses: config.statuses,
+      roles: [...config.roles.values()].map((r) => ({ name: r.name, tag: r.tag, emoji: r.emoji, maxInstances: r.maxInstances })),
+      prefixes: Object.fromEntries(config.roleOfPrefix),
+      verbs: Object.keys(config.raw.verbs ?? {}),
+      cards: placed,
+      who: this.who(),
+      inbox: this.inbox.all().map((i) => ({ ...i, to: labelOf(config, i.to.role, i.to.instance) })),
+      locks: readLocks(config, this.root),
+      reports: [...config.reports].map(([id, r]) => ({ id, title: r.title })),
+      tmux: Bun.which("tmux") !== null,
+      tmuxSession: config.tmuxSession,
+      roster: this.rosterView(),
+      schedules: this.scheduler.list(config),
+      notices: this.notifier.recent().slice(0, 20),
+    };
+  }
+
+  // ---- console services
+
+  prompts() {
+    return listPrompts(this.requireConfig(), this.root);
+  }
+
+  savePrompt(path: string, text: string, expectMtime: number | null) {
+    const saved = savePrompt(this.requireConfig(), this.root, path, text, expectMtime);
+    this.changed();
+    return saved;
+  }
+
+  private report(id: string) {
+    const report = this.requireConfig().reports.get(id);
+    if (!report) throw new HttpError(404, `team: no report ${id}`);
+    return report;
+  }
+
+  reportRuns(id: string) {
+    return readRuns(this.root, this.report(id).file);
+  }
+
+  deleteReportRun(id: string, uuid: string): void {
+    deleteRun(this.root, this.report(id).file, uuid);
+    this.changed();
+  }
+
+  /** Opens (or resumes) an omp session bound to `role` in a tmux window (new tmux session when it does not exist). */
+  startSession(role: string, opts: { instance?: number; fresh?: boolean } = {}): { detail: string } {
+    const config = this.requireConfig();
+    if (!config.instanceLimit(role)) throw new HttpError(404, `team: unknown role ${role}`);
+    const tmux = Bun.which("tmux");
+    if (!tmux) throw new HttpError(501, "team: starting sessions from the board needs tmux");
+    const omp = ompPath();
+    if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    const plan = this.launchPlan(role, opts);
+    const s = config.tmuxSession;
+    const exists = Bun.spawnSync([tmux, "has-session", "-t", `=${s}`], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    const where = exists ? ["new-window", "-d", "-t", `${s}:`] : ["new-session", "-d", "-s", s];
+    const window = plan.instance === 1 ? role : `${role}-${plan.instance}`;
+    const env = ["-e", `OMP_TEAM_ROLE=${role}`, "-e", `OMP_TEAM_INSTANCE=${plan.instance}`];
+    const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", this.root, ...env, omp, "--session-id", plan.sessionId], { stderr: "pipe", stdout: "ignore" });
+    if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
+    const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
+    return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };
+  }
+
+  schedules() {
+    return this.scheduler.list(this.requireConfig());
+  }
+
+  runSchedule(id: string) {
+    return this.scheduler.runNow(this.requireConfig(), id);
+  }
+
+  contractFor(role: string, instance = 1): string {
+    const config = this.requireConfig();
+    if (!config.roles.has(role)) throw new HttpError(404, `team: unknown role ${role}`);
+    return renderContract(config, this.root, { role, instance });
+  }
+
+  nextOf(card: Card): string | null {
+    return nextOwner(this.requireConfig(), card)?.role ?? null;
+  }
+}
+
+/** Maps engine/tracker errors to HTTP statuses. */
+export function toHttpError(error: unknown): HttpError | undefined {
+  if (error instanceof HttpError) return error;
+  if (error instanceof WorkflowError) return new HttpError(/ may not /.test(error.message) || /only .* edits/.test(error.message) ? 403 : 400, error.message);
+  if (error instanceof TrackerError) return new HttpError(503, `team: tracker broken: ${error.message}`);
+  if (error instanceof ConfigError) return new HttpError(503, `team: config invalid: ${error.message}`);
+  return undefined;
+}
+

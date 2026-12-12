@@ -1,0 +1,115 @@
+// The board API of a real hub process: live feed, card history, prompts, reports, session start.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { hubFiles } from "../src/shared/paths.ts";
+import { card, fixtureRoot } from "./helpers.ts";
+
+const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
+let root: string;
+let base: string;
+let proc: ReturnType<typeof Bun.spawn>;
+
+async function api(method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await fetch(`${base}api/${path}`, {
+    method,
+    headers: { origin: base.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+}
+
+/** Polls the hub's state (it ticks every 2 s in its own process); fake timers cannot drive another process. */
+async function until<T>(read: () => Promise<T | undefined>, ms = 5000): Promise<T | undefined> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined || Date.now() > deadline) return value;
+    await Bun.sleep(100);
+  }
+}
+
+beforeAll(async () => {
+  root = fixtureRoot([card("T-0001", "open"), card("T-0002", "open"), card("R-0001", "handed-off", { by: "implementer" })]);
+  mkdirSync(join(root, ".agents", "prompts"), { recursive: true });
+  writeFileSync(join(root, ".agents", "prompts", "agent-review.md"), "# review\n");
+  mkdirSync(join(root, "reports", "e2e"), { recursive: true });
+  const runs = [
+    { uuid: "u1", name: "older", timestamp: 1000, testResults: { a: { status: "passed", fullName: "a ok" } } },
+    { uuid: "u2", name: "newer", timestamp: 2000, testResults: { a: { status: "passed" }, b: { status: "failed", fullName: "checkout pays" } } },
+  ];
+  writeFileSync(join(root, "reports", "e2e", "history.jsonl"), runs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  proc = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "inherit" });
+  const urlFile = hubFiles(join(root, ".team")).board;
+  await until(async () => (existsSync(urlFile) ? true : undefined));
+  base = readFileSync(urlFile, "utf8").trim();
+});
+
+afterAll(() => {
+  proc.kill();
+});
+
+describe("board API", () => {
+  test("the live feed sends a change on connect and after a message", async () => {
+    const abort = new AbortController();
+    const res = await fetch(`${base}api/events`, { signal: abort.signal });
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const changes = () => (text.match(/event: change/g) ?? []).length;
+    while (changes() < 1) text += decoder.decode((await reader.read()).value);
+    await api("POST", "send", { to: "review", text: "x" });
+    const deadline = Date.now() + 2000;
+    while (changes() < 2 && Date.now() < deadline) text += decoder.decode((await reader.read()).value);
+    abort.abort();
+    expect(changes()).toBeGreaterThanOrEqual(2);
+  });
+
+  test("an owner move shows in the card history", async () => {
+    const moved = await api("POST", "cards/move", { id: "T-0001", to: "in-progress", note: "owner: try it" });
+    expect(moved.status).toBe(200);
+    const history = await api("GET", "cards/T-0001/history");
+    expect((history.json.events as Record<string, unknown>[])[0]).toMatchObject({ op: "move", from: "open", to: "in-progress", actor: "owner", note: "owner: try it" });
+  });
+
+  test("a card file moved by hand is recorded as external", async () => {
+    const cards = join(root, "reports", "cards");
+    mkdirSync(join(cards, "low"), { recursive: true });
+    const body = JSON.parse(readFileSync(join(cards, "open", "T-0002.json"), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(cards, "open", "T-0002.json"), JSON.stringify({ ...body, by: "director", at: "2026-12-02T10:00:00Z", note: "by hand" }, null, 2) + "\n");
+    renameSync(join(cards, "open", "T-0002.json"), join(cards, "low", "T-0002.json"));
+    const event = await until(async () => {
+      const events = (await api("GET", "cards/T-0002/history")).json.events as Record<string, unknown>[];
+      return events.find((e) => e.op === "external");
+    });
+    expect(event).toMatchObject({ op: "external", actor: "director", from: "open", to: "low", note: "by hand" });
+  });
+
+  test("prompt saves refuse stale writes and paths outside the prompts", async () => {
+    const list = (await api("GET", "prompts")).json.prompts as { path: string; roles: string[]; mtime: number }[];
+    const review = list.find((p) => p.path === ".agents/prompts/agent-review.md")!;
+    expect(review.roles).toEqual(["review"]);
+    const stale = await api("POST", "prompts/save", { path: review.path, text: "x", expectMtime: review.mtime - 1000 });
+    expect(stale.status).toBe(409);
+    expect(String(stale.json.error)).toContain("changed on disk");
+    const outside = await api("POST", "prompts/save", { path: "../x.md", text: "x", expectMtime: null });
+    expect(outside.status).toBe(400);
+    const saved = await api("POST", "prompts/save", { path: review.path, text: "# review v2\n", expectMtime: review.mtime });
+    expect(saved.status).toBe(200);
+    expect(readFileSync(join(root, review.path), "utf8")).toBe("# review v2\n");
+    expect((saved.json.prompt as { mtime: number }).mtime).toBe(Math.floor(statSync(join(root, review.path)).mtimeMs));
+  });
+
+  test("reports list runs newest first with failing tests", async () => {
+    const runs = (await api("GET", "reports/e2e")).json.runs as { name: string; failing: string[]; counts: Record<string, number> }[];
+    expect(runs.map((r) => r.name)).toEqual(["newer", "older"]);
+    expect(runs[0]).toMatchObject({ failing: ["checkout pays"], counts: { passed: 1, failed: 1 } });
+    expect((await api("GET", "reports/nope")).status).toBe(404);
+  });
+
+  test("starting a session for an unknown role is refused", async () => {
+    const r = await api("POST", "sessions/start", { role: "nope" });
+    expect(r.status).toBe(404);
+  });
+});

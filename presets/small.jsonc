@@ -1,0 +1,73 @@
+// omp-team config: a small team. The director files tasks, implementers build, review commits, QA verifies on the stand.
+// Reference: README.md "Config".
+{
+  "version": 1,
+  "tracker": { "kind": "fs", "dir": "reports/cards" },
+  "stateDir": ".team",
+
+  "roles": {
+    "director": { "tag": "DIRECTOR", "emoji": "🎬", "prompt": ".agents/prompts/agent-director.md", "description": "Plans the work with the owner, files and prioritises cards" },
+    "implementer": { "tag": "AGENT", "emoji": "🔁", "prompt": ".agents/prompts/agent-implementer.md", "maxInstances": 2, "description": "Codes, never commits" },
+    "review": { "tag": "REVIEW", "emoji": "🕵️", "prompt": ".agents/prompts/agent-review.md", "description": "Reviews and is the only committer" },
+    "qa": { "tag": "QA", "emoji": "📸", "prompt": ".agents/prompts/agent-qa.md", "description": "Verifies fixed cards, files bugs" }
+  },
+
+  "prefixes": { "T": "director", "R": "review", "QA": "qa" },
+
+  "statuses": [
+    { "id": "open", "description": "filed, waiting to be taken" },
+    { "id": "in-progress", "description": "an implementer works on it" },
+    { "id": "handed-off", "description": "the change is with review" },
+    { "id": "changes", "description": "review sent it back" },
+    { "id": "fixed", "description": "committed; QA verifies" },
+    { "id": "verified", "description": "QA confirmed it" },
+    { "id": "low", "description": "valid, low priority" },
+    { "id": "paused", "description": "owner hold" },
+    { "id": "wontfix", "description": "closed on the owner's word" },
+    { "id": "superseded", "description": "replaced by the card named in note" }
+  ],
+
+  "transitions": [
+    { "by": ["implementer"], "from": ["open", "changes"], "to": ["in-progress"], "when": { "assignee": [null, "implementer"] } },
+    { "by": ["implementer"], "from": ["in-progress"], "to": ["handed-off", "open"] },
+    { "by": ["review"], "from": ["handed-off"], "to": ["changes", "fixed"] },
+    { "by": ["review"], "from": "*", "to": ["open", "low", "superseded"], "when": { "own": true } },
+    { "by": ["qa"], "from": ["fixed"], "to": ["verified", "open"] },
+    { "by": ["qa"], "from": "*", "to": ["superseded"], "when": { "own": true } },
+    { "by": ["director"], "from": "*", "to": "*" }
+  ],
+
+  "create": [
+    { "by": ["director", "review", "qa"], "status": ["open", "low"] }
+  ],
+
+  "nextOwner": [
+    { "status": "open", "role": "$assignee" },
+    { "status": "open", "role": "implementer" },
+    { "status": "changes", "role": "implementer" },
+    { "status": "handed-off", "role": "review" },
+    { "status": "fixed", "role": "qa" }
+  ],
+
+  "assigners": ["director", "review"],
+
+  "verbs": {
+    "REVIEW": { "to": ["review"], "from": ["implementer"], "args": "<slug>", "description": "a change is ready for review" },
+    "CHANGES": { "from": ["review"], "args": "<slug>", "description": "review sends the change back" },
+    "COMMITTED": { "from": ["review"], "args": "<sha>", "description": "the change is committed" },
+    "QA-RUN": { "to": ["qa"], "description": "ask for a QA run" }
+  },
+
+  "board": {
+    "port": 7420,
+    "columns": [
+      { "id": "open", "label": "Open", "statuses": ["open"] },
+      { "id": "work", "label": "In progress", "statuses": ["in-progress", "changes"] },
+      { "id": "review", "label": "Review", "statuses": ["handed-off"] },
+      { "id": "qa", "label": "QA", "statuses": ["fixed"] },
+      { "id": "done", "label": "Done", "statuses": ["verified"] },
+      { "id": "low", "label": "Low priority", "statuses": ["low"] },
+      { "id": "closed", "label": "Paused & closed", "statuses": ["paused", "wontfix", "superseded"] }
+    ]
+  }
+}
