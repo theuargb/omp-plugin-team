@@ -291,6 +291,7 @@ async function doctor(): Promise<void> {
     for (const def of config.roles.values()) {
       if (def.prompt) line(existsSync(resolve(root, def.prompt)), `prompt of ${def.name}: ${def.prompt}`);
     }
+    if (config.handbook) line(existsSync(resolve(root, config.handbook)), `handbook: ${config.handbook}`);
     const state = stateDir(root, config.stateDir);
     const ignored = spawnSync("git", ["check-ignore", "-q", resolve(state, "hub.pid")], { cwd: root }).status === 0;
     const inGit = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: root }).status === 0;

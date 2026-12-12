@@ -28,6 +28,7 @@ export const configSchema = z
     version: z.literal(1),
     tracker: z.object({ kind: z.literal("fs"), dir: z.string().min(1) }).strict(),
     stateDir: z.string().optional(),
+    handbook: z.string().min(1).optional(),
     roles: z.record(
       roleName,
       z
@@ -239,6 +240,8 @@ export interface CompiledConfig {
   raw: RawConfig;
   trackerDir: string;
   stateDir?: string;
+  /** Root-relative markdown file every role's contract includes after its own prompt. */
+  handbook?: string;
   roles: Map<RoleName, RoleDef>;
   statuses: StatusId[];
   statusSet: Set<StatusId>;

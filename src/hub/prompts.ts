@@ -26,6 +26,10 @@ function rolesByPath(config: CompiledConfig, root: string): Map<string, string[]
     const path = norm(root, def.prompt);
     out.set(path, [...(out.get(path) ?? []), def.name]);
   }
+  if (config.handbook) {
+    const path = norm(root, config.handbook);
+    out.set(path, [...new Set([...(out.get(path) ?? []), ...config.roles.keys()])]);
+  }
   return out;
 }
 

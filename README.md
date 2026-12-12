@@ -126,6 +126,7 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
 | `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
 | `roles` | `name → { tag, emoji, prompt?, maxInstances?, description? }`; `owner` is reserved for the human |
+| `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
 | `prefixes` | card id prefix → filing role |
 | `statuses` | ordered `{ id, description }` |
 | `transitions` | `{ by: [roles], from: [statuses] \| "*", to: [statuses] \| "*", when? }` — who may move what |

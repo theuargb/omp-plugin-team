@@ -46,6 +46,13 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
       out.push(`(prompt file ${def.prompt} is missing)`);
     }
   }
+  if (config.handbook) {
+    try {
+      out.push(readFileSync(resolve(root, config.handbook), "utf8").trim());
+    } catch {
+      out.push(`(handbook file ${config.handbook} is missing)`);
+    }
+  }
 
   out.push(
     [

@@ -186,6 +186,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     raw,
     trackerDir: raw.tracker.dir,
     stateDir: raw.stateDir,
+    handbook: raw.handbook,
     roles,
     statuses,
     statusSet,
