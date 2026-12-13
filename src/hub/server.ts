@@ -1,6 +1,6 @@
 // HTTP surface of the hub. The unix socket serves the agents (actor = the session key); the loopback TCP listener
-// serves the owner's board API (actor = owner), guarded against DNS rebinding and cross-site writes. The board page
-// itself is the React app in src/board/client/, served by main.ts.
+// serves the owner's board API (actor = owner), guarded against DNS rebinding and cross-site writes. Every other GET
+// is the board page: the React app in src/board/client/, built in memory by board-bundle.ts.
 import { ENV_ACTIONS, type EnvAction, type EnvRequest } from "../env/types.ts";
 import { HttpError } from "./errors.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
@@ -207,8 +207,8 @@ function changeStream(hub: Hub, signal: AbortSignal): Response {
 
 const loopback = (host: string | null) => host !== null && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
 
-/** The owner's board API over loopback TCP. */
-export async function handleBoard(hub: Hub, req: Request): Promise<Response> {
+/** The owner's board API over loopback TCP; `page` answers the GETs outside /api (the client app). */
+export async function handleBoard(hub: Hub, req: Request, page: (pathname: string) => Promise<Response>): Promise<Response> {
   if (!loopback(req.headers.get("host"))) throw new HttpError(403, "loopback only");
   const url = new URL(req.url);
   const method = req.method;
@@ -217,9 +217,13 @@ export async function handleBoard(hub: Hub, req: Request): Promise<Response> {
     if (!origin || !loopback(new URL(origin).host)) throw new HttpError(403, "cross-origin write refused");
   }
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-  if (parts[0] !== "api") throw new HttpError(404, "not found");
+  if (parts[0] !== "api") {
+    if (method === "GET") return page(url.pathname);
+    throw new HttpError(404, "not found");
+  }
   if (method === "GET" && parts[1] === "board") return json(await hub.board());
   if (method === "GET" && parts[1] === "health") return json(hub.health());
+  if (method === "GET" && parts[1] === "activity") return json({ items: hub.activity(Number(url.searchParams.get("limit") ?? 200)) });
   if (method === "GET" && parts[1] === "events") return changeStream(hub, req.signal);
   if (method === "GET" && parts[1] === "cards" && parts[2] && parts[3] === "history") {
     hub.requireConfig();

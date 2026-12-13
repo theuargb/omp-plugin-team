@@ -16,8 +16,13 @@ export interface CardEvent {
   recipients?: string[];
 }
 
+const RECENT = 500;
+
 export class EventLog {
   private byId = new Map<string, CardEvent[]>();
+  /** The last RECENT events in chronological order, for the activity feed. */
+  private latest: CardEvent[] = [];
+  private lastByActor = new Map<string, CardEvent>();
 
   constructor(private readonly file?: string) {
     if (!file || !existsSync(file)) return;
@@ -35,6 +40,9 @@ export class EventLog {
     const list = this.byId.get(event.id);
     if (list) list.push(event);
     else this.byId.set(event.id, [event]);
+    this.latest.push(event);
+    if (this.latest.length > 2 * RECENT) this.latest = this.latest.slice(-RECENT);
+    this.lastByActor.set(event.actor, event);
   }
 
   append(event: CardEvent): void {
@@ -47,5 +55,18 @@ export class EventLog {
   /** Newest first. */
   history(id: string): CardEvent[] {
     return [...(this.byId.get(id) ?? [])].reverse();
+  }
+
+  /** The newest `limit` events across all cards, newest first (at most RECENT). */
+  recent(limit: number): CardEvent[] {
+    const out: CardEvent[] = [];
+    const stop = Math.max(0, this.latest.length - Math.min(limit, RECENT));
+    for (let i = this.latest.length - 1; i >= stop; i--) out.push(this.latest[i]!);
+    return out;
+  }
+
+  /** The newest event a label (`implementer#2`, `owner`) made. */
+  lastBy(actor: string): CardEvent | undefined {
+    return this.lastByActor.get(actor);
   }
 }

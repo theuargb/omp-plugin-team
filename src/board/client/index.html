@@ -6,6 +6,13 @@
     <title>omp-team board</title>
   </head>
   <body>
+    <script>
+      (() => {
+        const mode = localStorage.getItem("omp-team.theme") || "system";
+        if (mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches))
+          document.documentElement.classList.add("dark");
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="./main.tsx"></script>
   </body>

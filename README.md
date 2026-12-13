@@ -89,16 +89,28 @@ while no hub ran runs once later (`catchUp`).
 
 **Notifications** (`notify`) reach you on the desktop (`notify-send`) and/or through your own command when an agent
 comments on a card with `owner` in `to`, when a scheduled run fails or is skipped, and (with `stuckMinutes`) when a
-session stays busy too long. The board's Team tab lists the recent ones.
+session stays busy too long. The board's activity rail lists the recent ones.
 
 In a session: `/team` (status), `/team role <role>`, `/team unbind`, `/team who`, `/team board`.
 
-The board updates live and has these tabs:
-- **Cards**: the kanban, with filters (waits on me, next role, assignee) and each card's history.
-- **Team**: sessions, with Start/Resume/New buttons that open `omp` bound to a role in tmux session `board.tmuxSession`, default `team`; resource locks; schedules (Run now, run logs); message a role; the undelivered inbox; notifications.
+The board is an operations console that updates live: a top bar of pages, a ⌘K palette (jump to any card or page,
+start sessions, run env actions and schedules), an activity rail (card moves, environment results, schedule runs, owner
+pings), light/dark themes, and URLs for every page, selection and open log. Pages:
+- **Cards**: a list grouped by status, next role or assignee, with the properties you choose under Display; a Filter
+  menu (status, next role, assignee, prefix, waiting on you); a detail pane with comments, history and field edits.
+- **Board**: the same cards as a kanban; drag a card to another column to move it.
+- **Workflow**: the statuses and allowed moves as a graph; click a status to list its cards.
+- **Team**: one tile per role instance (working/idle/not running, inbox, last action) with Start/Resume/New, which open
+  `omp` bound to the role in tmux session `board.tmuxSession`, default `team`; message a role; its inbox and contract;
+  resource locks.
+- **Town**: the crew as a pixel-art office; click a character for its pane.
+- **Environments**: each copy's services, tasks and operations, with in-line progress, a service graph and live logs.
+- **Schedules**: next and last runs, Run now, run logs.
 - **Prompts**: edit `.agents/prompts/*.md`; a save reaches each role on its next turn.
-- **Reports**: run logs from `reports`.
 - **Contracts**: what each role's session is told.
+- **Reports**: run logs from `reports`.
+
+`OMP_TEAM_BOARD_DEV=1` in the hub's environment serves the board unminified and rebuilds it after a client file changes.
 
 ## Machine policy and locks
 

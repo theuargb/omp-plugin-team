@@ -40,6 +40,8 @@ export interface WhoEntry {
   instance: number;
   pid: number;
   busy: boolean;
+  /** ISO time the current turn started (busy only). */
+  busySince?: string;
   pending: number;
 }
 

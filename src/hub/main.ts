@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 // The hub process: `bun src/hub/main.ts --root <team root>`. One per root (pid file lock); the omp extension and the
 // CLI start it on demand.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import boardPage from "../board/client/index.html";
 import { hubFiles, socketPath, stateDir } from "../shared/paths.ts";
+import { type BoardBundle, buildBoard, bundleResponse, CLIENT_DIR } from "./board-bundle.ts";
 import { Hub } from "./hub.ts";
 import { guarded, handleBoard, handleSocket } from "./server.ts";
 
@@ -68,16 +68,26 @@ const socketServer = Bun.serve({
 chmodSync(sock, 0o600);
 hub.socket = sock;
 
-const handleBoardGuarded = guarded(hub, handleBoard);
+// The board app is built on the first page request and kept in memory (OMP_TEAM_BOARD_DEV=1: unminified, rebuilt on
+// the next request after a client file changes; no HMR). It holds no data and goes through handleBoard's guards.
+const dev = process.env.OMP_TEAM_BOARD_DEV === "1";
+let bundle: Promise<BoardBundle> | undefined;
+const page = async (path: string) => {
+  bundle ??= buildBoard(dev);
+  try {
+    return bundleResponse(await bundle, path);
+  } catch (error) {
+    bundle = undefined;
+    throw error;
+  }
+};
+if (dev) watch(CLIENT_DIR, { recursive: true }, () => (bundle = undefined));
+const handleBoardGuarded = guarded(hub, (h, req) => handleBoard(h, req, page));
 function serveBoard(port: number): Bun.Server<undefined> {
   return Bun.serve({
     hostname: "127.0.0.1",
     port,
     idleTimeout: 60,
-    // The board app (bundled by Bun from its HTML entry; OMP_TEAM_BOARD_DEV=1: unminified with hot reload). It holds
-    // no data; everything else goes through handleBoard and its loopback/origin guards.
-    routes: { "/": boardPage },
-    development: process.env.OMP_TEAM_BOARD_DEV === "1",
     fetch(req, server) {
       // The live feed stays open (it pings every 20 s); session starts may run a worktree setup; env actions may wait.
       const path = new URL(req.url).pathname;

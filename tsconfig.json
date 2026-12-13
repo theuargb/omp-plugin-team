@@ -9,7 +9,8 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "jsx": "react-jsx",
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": { "@/*": ["./src/board/client/*"] }
   },
   "include": ["src", "test"]
 }

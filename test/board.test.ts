@@ -112,4 +112,48 @@ describe("board API", () => {
     const r = await api("POST", "sessions/start", { role: "nope" });
     expect(r.status).toBe(404);
   });
+
+  test("a card move leads the activity feed", async () => {
+    expect((await api("POST", "cards/move", { id: "T-0001", to: "open", note: "owner: back" })).status).toBe(200);
+    const items = (await api("GET", "activity")).json.items as { kind: string; ref?: string; text: string }[];
+    expect(items[0]).toMatchObject({ kind: "card", ref: "T-0001" });
+    expect(items[0]!.text).toContain("move in-progress → open");
+  });
+
+  test("the board carries the workflow graph and one crew slot per role instance", async () => {
+    const board = (await api("GET", "board")).json as {
+      workflow: { transitions: unknown[] };
+      crew: { label: string; role: string }[];
+      roles: { name: string; maxInstances: number }[];
+    };
+    expect(board.workflow.transitions.length).toBeGreaterThan(0);
+    expect(board.crew.length).toBe(board.roles.reduce((n, r) => n + r.maxInstances, 0));
+    expect(board.crew.every((s) => s.label.length > 0)).toBe(true);
+  });
+});
+
+describe("board page", () => {
+  test(
+    "serves the client app on every route, its assets, and 404s for unknown files",
+    async () => {
+      for (const path of ["", "cards/T-0001"]) {
+        const res = await fetch(`${base}${path}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain("text/html");
+        const html = await res.text();
+        expect(html).toContain('<div id="root">');
+        const js = html.match(/src="(\/[^"]+\.js)"/)?.[1];
+        const css = html.match(/<link[^>]+href="(\/[^"]+\.css)"/)?.[1];
+        expect((await fetch(`${base}${js!.slice(1)}`)).headers.get("content-type")).toContain("javascript");
+        const sheet = await fetch(`${base}${css!.slice(1)}`);
+        expect(sheet.status).toBe(200);
+        expect(await sheet.text()).toContain("--primary");
+      }
+      expect((await fetch(`${base}nope.js`)).status).toBe(404);
+      const api404 = await fetch(`${base}api/nope`);
+      expect(api404.status).toBe(404);
+      expect(await api404.json()).toHaveProperty("error");
+    },
+    30_000,
+  );
 });

@@ -32,7 +32,8 @@ import type {
 } from "../shared/protocol.ts";
 import { createFsTracker } from "../tracker/fs.ts";
 import { type Tracker, TrackerError } from "../tracker/types.ts";
-import { matches } from "../workflow/conditions.ts";
+import { buildActivity, type ActivityItem } from "../shared/activity.ts";
+import { describeCondition, matches } from "../workflow/conditions.ts";
 import {
   type CreateInput,
   nextOwner,
@@ -93,6 +94,22 @@ export interface BoardData {
   schedules: ScheduleView[];
   notices: Notice[];
   environments: EnvView[];
+  /** The status graph: statuses and the transitions between them ("*" expanded). */
+  workflow: {
+    statuses: { id: string; description?: string }[];
+    transitions: { by: string[]; from: string[]; to: string[]; when?: string }[];
+  };
+  /** One slot per role instance, in config role order. */
+  crew: CrewSlot[];
+}
+
+export interface CrewSlot {
+  label: string;
+  role: string;
+  instance: number;
+  branch?: string;
+  /** The newest card event this slot made. */
+  lastEvent?: CardEvent;
 }
 
 export interface HubOptions {
@@ -544,6 +561,7 @@ export class Hub {
         instance: s.instance,
         pid: s.pid,
         busy: s.busy,
+        busySince: s.busy && s.busySince !== undefined ? new Date(s.busySince).toISOString() : undefined,
         pending: this.inbox.forSession(s).length,
       }));
     const live = new Set(sessions.map((s) => s.role));
@@ -740,7 +758,35 @@ export class Hub {
       schedules: this.scheduler.list(config),
       notices: this.notifier.recent().slice(0, 20),
       environments: this.envs.list(),
+      workflow: {
+        statuses: config.statuses.map((id) => ({ id, description: config.statusDescription.get(id) })),
+        transitions: config.raw.transitions.map((t) => ({
+          by: t.by,
+          from: t.from === "*" ? config.statuses : t.from,
+          to: t.to === "*" ? config.statuses : t.to,
+          when: describeCondition(t.when) || undefined,
+        })),
+      },
+      crew: [...config.roles.values()].flatMap((r) =>
+        Array.from({ length: r.maxInstances }, (_, i) => {
+          const label = labelOf(config, r.name, i + 1);
+          return {
+            label,
+            role: r.name,
+            instance: i + 1,
+            branch: worktreeSlot(config, this.root, r.name, i + 1)?.branch,
+            lastEvent: this.events.lastBy(label),
+          };
+        }),
+      ),
     };
+  }
+
+  /** The activity feed: newest first, `limit` clamped to 1..500. */
+  activity(limit: number): ActivityItem[] {
+    const n = Math.min(500, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 200)));
+    const config = this.requireConfig();
+    return buildActivity({ events: this.events.recent(n), envs: this.envs.list(), schedules: this.scheduler.list(config), notices: this.notifier.recent() }, n);
   }
 
   // ---- environments

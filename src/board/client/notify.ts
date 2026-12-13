@@ -1,13 +1,13 @@
-// Board client: owner actions. Each runs, reports its outcome as a notification and refreshes every query.
-import { notifications } from "@mantine/notifications";
+// Board client: owner actions. Each runs, reports its outcome as a toast and refreshes every query.
+import { toast } from "@/components/ui/toast";
 import { queryClient } from "./api.ts";
 
 export function ok(message: string): void {
-  notifications.show({ message, color: "green" });
+  toast.add({ title: message, type: "success" });
 }
 
 export function fail(message: string): void {
-  notifications.show({ message, color: "red", autoClose: 8000 });
+  toast.add({ title: message, type: "error", timeout: 8000 });
 }
 
 /** Runs an action: a returned string is shown as success, a thrown error as failure. Resolves true on success. */
