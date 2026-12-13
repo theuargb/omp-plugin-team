@@ -3,7 +3,7 @@
 // `<resource>.wait.<pid>.json` so the board can show the queue. Node APIs only (CLI + hub).
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { CompiledConfig } from "../config/schema.ts";
 import { stateDir } from "../shared/paths.ts";
 import { isoNow } from "../shared/time.ts";
@@ -139,7 +139,9 @@ function holders(spec: LockSpec): (Holder & { slot: number })[] {
 }
 
 const clock = (iso: string) => iso.slice(11, 19);
-const describe = (h: Holder) => `${h.label} (pid ${h.pid}, since ${clock(h.since)}): ${h.command}`;
+/** A holder's label as `root`'s team sees it: another team's holder (machine-scope locks) carries its project name. */
+const labelFor = (h: Holder, root: string) => (h.root === root ? h.label : `${basename(h.root)}: ${h.label}`);
+const describe = (h: Holder, root: string) => `${labelFor(h, root)} (pid ${h.pid}, since ${clock(h.since)}): ${h.command}`;
 
 /**
  * Takes every lock in `specs` (resource-name order), waiting up to `waitMs` in total. Resources in `held` are skipped
@@ -176,11 +178,11 @@ export async function acquire(
           announced = true;
           writeFileSync(waitFile(spec), JSON.stringify(me) + "\n");
           waits.push(waitFile(spec));
-          opts.onWait(`[omp-team lock] waiting for ${spec.resource}, held by: ${current.map(describe).join("; ") || "unknown"}`);
+          opts.onWait(`[omp-team lock] waiting for ${spec.resource}, held by: ${current.map((h) => describe(h, me.root)).join("; ") || "unknown"}`);
         }
         if (Date.now() >= deadline) {
           throw new LockTimeoutError(
-            `[omp-team lock] gave up after ${Math.round(opts.waitMs / 1000)}s waiting for ${spec.resource}; held by: ${current.map(describe).join("; ") || "unknown"}`,
+            `[omp-team lock] gave up after ${Math.round(opts.waitMs / 1000)}s waiting for ${spec.resource}; held by: ${current.map((h) => describe(h, me.root)).join("; ") || "unknown"}`,
           );
         }
         await Bun.sleep(POLL_MS);
@@ -194,7 +196,7 @@ export async function acquire(
   return release;
 }
 
-/** Current holders and waiters of every configured resource (dead processes omitted). */
+/** Current holders and waiters of every configured resource (dead processes omitted); other teams' labels name their project. */
 export function readLocks(config: CompiledConfig, root: string): LockState[] {
   const state = stateDir(root, config.stateDir);
   return [...config.resources].map(([resource, def]) => {
@@ -209,10 +211,11 @@ export function readLocks(config: CompiledConfig, root: string): LockState[] {
     for (const name of names) {
       if (!name.startsWith(`${resource}.wait.`)) continue;
       const h = readHolder(join(spec.dir, name));
-      if (h && alive(h.pid)) waiting.push(h);
+      if (h && alive(h.pid)) waiting.push({ ...h, label: labelFor(h, root) });
     }
     waiting.sort((a, b) => a.since.localeCompare(b.since));
-    return { resource, scope: def.scope, capacity: def.capacity, description: def.description, holders: holders(spec), waiting };
+    const held = holders(spec).map((h) => ({ ...h, label: labelFor(h, root) }));
+    return { resource, scope: def.scope, capacity: def.capacity, description: def.description, holders: held, waiting };
   });
 }
 

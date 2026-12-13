@@ -228,7 +228,7 @@ async function lockCommand(args: string[]): Promise<void> {
   }
   const specsJson = flag(opts, "--specs");
   let specs: LockSpec[];
-  let root = process.cwd();
+  let root = resolve(flag(opts, "--root") ?? process.cwd());
   if (specsJson) specs = JSON.parse(specsJson) as LockSpec[];
   else {
     const names = opts[0] && !opts[0].startsWith("--") ? opts[0].split(",").filter(Boolean) : [];

@@ -26,9 +26,9 @@ describe("omp-team lock", () => {
     const config = parseConfig(readFileSync(STARTER, "utf8").replace('"machine-heavy": { "capacity": 1, "scope": "machine"', '"machine-heavy": { "capacity": 1, "scope": "machine" }, "r": { "scope": "root"'));
     const dir = join(root, ".team", "locks");
     const started = Date.now();
-    const first = lockProc(dir, ["--label", "a"], ["sleep", "1"]);
+    const first = lockProc(dir, ["--root", root, "--label", "a"], ["sleep", "1"]);
     await waitFor(() => readLocks(config, root).find((l) => l.resource === "r")!.holders.length === 1);
-    const second = lockProc(dir, ["--label", "b"], ["true"]);
+    const second = lockProc(dir, ["--root", root, "--label", "b"], ["true"]);
     await waitFor(() => readLocks(config, root).find((l) => l.resource === "r")!.waiting.length === 1);
     const state = readLocks(config, root).find((l) => l.resource === "r")!;
     expect(state.holders.map((h) => h.label)).toEqual(["a"]);
@@ -38,6 +38,23 @@ describe("omp-team lock", () => {
     expect(await new Response(second.stderr).text()).toContain("waiting for r, held by: a");
     expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
     expect(readLocks(config, root).find((l) => l.resource === "r")).toMatchObject({ holders: [], waiting: [] });
+  });
+
+  test("another team's holder of a shared lock is named with its project", async () => {
+    const root = fixtureRoot();
+    const config = parseConfig(readFileSync(STARTER, "utf8").replace('"machine-heavy": { "capacity": 1, "scope": "machine"', '"machine-heavy": { "capacity": 1, "scope": "machine" }, "r": { "scope": "root"'));
+    const dir = join(root, ".team", "locks");
+    const other = join(mkdtempSync(join(tmpdir(), "omp-team-other-")), "shop");
+    const holder = lockProc(dir, ["--root", other, "--label", "deploy"], ["sleep", "2"]);
+    await waitFor(() => readLocks(config, root).find((l) => l.resource === "r")!.holders.length === 1);
+    const mine = lockProc(dir, ["--root", root, "--label", "qa", "--wait", "5"], ["true"]);
+    await waitFor(() => readLocks(config, root).find((l) => l.resource === "r")!.waiting.length === 1);
+    const state = readLocks(config, root).find((l) => l.resource === "r")!;
+    expect(state.holders.map((h) => h.label)).toEqual(["shop: deploy"]);
+    expect(state.waiting.map((w) => w.label)).toEqual(["qa"]);
+    expect(await mine.exited).toBe(0);
+    expect(await new Response(mine.stderr).text()).toContain("held by: shop: deploy");
+    await holder.exited;
   });
 
   test("a slot held by a dead process is broken", async () => {

@@ -40,7 +40,7 @@ describe("machine policy (starter preset)", () => {
 
   test("lockCommand survives quotes in the command", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-team-lockcmd-"));
-    const wrapped = lockCommand([{ resource: "r", dir, capacity: 1 }], "implementer#1", `echo 'it'"'"'s'`, process.execPath, CLI);
+    const wrapped = lockCommand([{ resource: "r", dir, capacity: 1 }], "implementer#1", dir, `echo 'it'"'"'s'`, process.execPath, CLI);
     const proc = Bun.spawn(["bash", "-c", wrapped], { stdout: "pipe", stderr: "pipe" });
     expect(await proc.exited).toBe(0);
     expect((await new Response(proc.stdout).text()).trim()).toBe("it's");

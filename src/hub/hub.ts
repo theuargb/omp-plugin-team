@@ -599,7 +599,7 @@ export class Hub {
     if (decision.action === "allow" || isLockWrapped(req.command, process.execPath, CLI_PATH)) return { action: "allow" };
     return {
       action: "rewrite",
-      command: lockCommand(specsFor(config, this.root, decision.resources), label, req.command, process.execPath, CLI_PATH),
+      command: lockCommand(specsFor(config, this.root, decision.resources), label, this.root, req.command, process.execPath, CLI_PATH),
     };
   }
 

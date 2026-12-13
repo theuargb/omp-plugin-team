@@ -62,8 +62,8 @@ export function decide(config: CompiledConfig, actor: PolicyActor, command: stri
 export const shellQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** `command` wrapped so it runs under the given locks via `omp-team lock`. */
-export function lockCommand(specs: LockSpec[], label: string, command: string, bunPath: string, cliPath: string): string {
-  return `${shellQuote(bunPath)} ${shellQuote(cliPath)} lock --specs ${shellQuote(JSON.stringify(specs))} --label ${shellQuote(label)} -- bash -c ${shellQuote(command)}`;
+export function lockCommand(specs: LockSpec[], label: string, root: string, command: string, bunPath: string, cliPath: string): string {
+  return `${shellQuote(bunPath)} ${shellQuote(cliPath)} lock --specs ${shellQuote(JSON.stringify(specs))} --root ${shellQuote(root)} --label ${shellQuote(label)} -- bash -c ${shellQuote(command)}`;
 }
 
 /** True when the command already runs under `omp-team lock`. */
