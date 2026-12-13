@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import { type ParseError, parse, printParseErrorCode } from "jsonc-parser";
 import { nextFire, parseCron } from "../schedule/cron.ts";
 import { configPath } from "../shared/paths.ts";
+import { parseDuration } from "../shared/time.ts";
 import {
   type Column,
   type CompiledConfig,
   type Condition,
   configSchema,
+  type EnvDef,
   type PolicyRule,
   type RawConfig,
   type ResourceDef,
@@ -66,7 +68,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     const other = tags.get(def.tag);
     if (other) fail(`roles.${name}.tag`, `tag ${def.tag} is also used by ${other}`);
     tags.set(def.tag, name);
-    roles.set(name, { name, ...def, maxInstances: def.maxInstances ?? 1 });
+    roles.set(name, { name, ...def, maxInstances: def.maxInstances ?? 1, worktree: def.worktree ?? false });
   }
   if (!roles.size) fail("roles", "at least one role is needed");
 
@@ -182,6 +184,102 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     });
   }
 
+  const resource = (where: string, name: string | undefined) => {
+    if (name !== undefined && !resources.has(name)) {
+      fail(where, `unknown resource "${name}" (resources: ${[...resources.keys()].join(", ") || "none"})`);
+    }
+  };
+  resource("worktrees.setupLock", raw.worktrees?.setupLock);
+  const worktreeRoles = [...roles.values()].some((r) => r.worktree);
+
+  /** Names in dependency order (dependencies first, ties in declaration order); fails on unknown names and cycles. */
+  const ordered = (where: string, deps: Map<string, string[]>): string[] => {
+    const out: string[] = [];
+    const state = new Map<string, "visiting" | "done">();
+    const visit = (name: string, path: string[]) => {
+      if (state.get(name) === "done") return;
+      if (state.get(name) === "visiting") fail(where, `dependency cycle: ${[...path, name].join(" → ")}`);
+      state.set(name, "visiting");
+      for (const dep of deps.get(name) ?? []) {
+        if (!deps.has(dep)) fail(`${where}.${name}.dependsOn`, `unknown "${dep}" (${[...deps.keys()].join(", ")})`);
+        visit(dep, [...path, name]);
+      }
+      state.set(name, "done");
+      out.push(name);
+    };
+    for (const name of deps.keys()) visit(name, []);
+    return out;
+  };
+
+  const environments = new Map<string, EnvDef>();
+  for (const [id, e] of Object.entries(raw.environments ?? {})) {
+    const where = `environments.${id}`;
+    const services = new Map(
+      Object.entries(e.services).map(([name, s]) => {
+        const at = `${where}.services.${name}`;
+        if (s.detached && (!s.check || !s.stop)) fail(at, "a detached service needs check and stop");
+        resource(`${at}.startLock`, s.startLock);
+        return [
+          name,
+          {
+            name,
+            description: s.description,
+            start: s.start,
+            ready: s.ready,
+            readyTimeoutMs: parseDuration(s.readyTimeout ?? "10m"),
+            stop: s.stop,
+            detached: s.detached ?? false,
+            check: s.check,
+            dependsOn: s.dependsOn ?? [],
+            startLock: s.startLock,
+          },
+        ] as const;
+      }),
+    );
+    if (!services.size) fail(`${where}.services`, "at least one service is needed");
+    const tasks = new Map(
+      Object.entries(e.tasks ?? {}).map(([name, t]) => {
+        resource(`${where}.tasks.${name}.lock`, t.lock);
+        return [
+          name,
+          {
+            name,
+            description: t.description,
+            command: t.command,
+            dependsOn: t.dependsOn ?? [],
+            services: t.services ?? "keep",
+            lock: t.lock,
+            timeoutMs: parseDuration(t.timeout ?? "1h"),
+          },
+        ] as const;
+      }),
+    );
+    const serviceOrder = ordered(`${where}.services`, new Map([...services].map(([n, s]) => [n, s.dependsOn])));
+    ordered(`${where}.tasks`, new Map([...tasks].map(([n, t]) => [n, t.dependsOn])));
+    const access = new Map<string, Set<string>>();
+    for (const [key, list] of Object.entries(e.access ?? {})) {
+      list.forEach((r, j) => role(`${where}.access.${key}[${j}]`, r));
+      const task = key.startsWith("run:") ? key.slice(4) : undefined;
+      if (task !== undefined && !tasks.has(task)) fail(`${where}.access.${key}`, `unknown task "${task}" (tasks: ${[...tasks.keys()].join(", ") || "none"})`);
+      access.set(key, new Set(list));
+    }
+    const copies = e.copies ?? "shared";
+    if (copies === "per-worktree" && !worktreeRoles) fail(`${where}.copies`, `"per-worktree" needs a role with worktree: true`);
+    environments.set(id, {
+      id,
+      description: e.description,
+      url: e.url,
+      copies,
+      cwd: e.cwd ?? ".",
+      env: e.env ?? {},
+      services,
+      serviceOrder,
+      tasks,
+      access,
+      holdMs: (e.holdMinutes ?? 240) * 60_000,
+    });
+  }
+
   return {
     raw,
     trackerDir: raw.tracker.dir,
@@ -203,6 +301,14 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     reports: new Map(Object.entries(raw.reports ?? {})),
     schedules,
     notify: { desktop: raw.notify?.desktop ?? true, command: raw.notify?.command, stuckMinutes: raw.notify?.stuckMinutes },
+    environments,
+    worktrees: {
+      dir: raw.worktrees?.dir,
+      base: raw.worktrees?.base,
+      setup: raw.worktrees?.setup,
+      setupWhen: raw.worktrees?.setupWhen ?? [],
+      setupLock: raw.worktrees?.setupLock,
+    },
     instanceLimit: (name) => roles.get(name)?.maxInstances ?? 0,
   };
 }

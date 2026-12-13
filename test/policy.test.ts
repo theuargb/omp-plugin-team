@@ -18,7 +18,7 @@ describe("machine policy (starter preset)", () => {
     const blocked = decide(config, actor("implementer"), "wrangler deploy");
     expect(blocked.action).toBe("block");
     if (blocked.action === "block") expect(blocked.reason).toContain("Only 🏗️ DEPLOY");
-    if (blocked.action === "block") expect(blocked.reason).toContain("(policy[2])");
+    if (blocked.action === "block") expect(blocked.reason).toContain("(policy[1])");
     expect(decide(config, actor("deploy"), "wrangler deploy")).toEqual({ action: "allow" });
     expect(decide(config, actor("deploy", true), "wrangler deploy").action).toBe("block");
     expect(decide(config, actor("implementer"), "wrangler deploy --dry-run")).toEqual({ action: "allow" });

@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { OWNER } from "../config/load.ts";
-import type { CompiledConfig } from "../config/schema.ts";
+import type { CompiledConfig, EnvDef } from "../config/schema.ts";
+import { worktreeSlot } from "../worktree/worktree.ts";
 import { describeCondition } from "../workflow/conditions.ts";
 import type { Actor } from "../workflow/types.ts";
 
@@ -17,6 +18,32 @@ export function titlePrefix(config: CompiledConfig, role: string, instance: numb
 
 export function labelOf(config: CompiledConfig, role: string, instance?: number): string {
   return role !== OWNER && instance !== undefined && config.instanceLimit(role) > 1 ? `${role}#${instance}` : role;
+}
+
+/** The env actions `role` may take on a copy it does not own (no access rule for an action: everyone may). */
+function envMay(env: EnvDef, role: string): string[] {
+  const allowed = (key: string) => !env.access.has(key) || env.access.get(key)!.has(role);
+  const may = ["start", "stop", "restart"].filter(allowed);
+  const tasks = [...env.tasks.keys()].filter((t) => (env.access.has(`run:${t}`) ? env.access.get(`run:${t}`)!.has(role) : allowed("run")));
+  if (tasks.length) may.push(tasks.length === env.tasks.size ? "run" : `run (${tasks.join(", ")})`);
+  if (allowed("hold")) may.push("hold");
+  return may;
+}
+
+function envBullet(env: EnvDef, role: string, hasWorktree: boolean): string {
+  const copies =
+    env.copies === "shared"
+      ? "shared: one copy, serves the checkout it is started from"
+      : `one copy per worktree: ${env.id}@<slot>, ports via \${slot}${hasWorktree ? "; on your own copy you may do everything" : ""}`;
+  const services = env.serviceOrder
+    .map((name) => {
+      const deps = env.services.get(name)!.dependsOn;
+      return `${name}${deps.length ? ` (needs ${deps.join(", ")})` : ""}`;
+    })
+    .join(", ");
+  const tasks = [...env.tasks.values()].map((t) => `${t.name}${t.description ? ` — ${t.description}` : ""}`).join("; ");
+  const may = envMay(env, role);
+  return `- **${env.id}** (${copies})${env.description ? `: ${env.description}` : ""}${env.url ? `; url ${env.url}` : ""}. Services: ${services}.${tasks ? ` Tasks: ${tasks}.` : ""} You may: ${may.length ? may.join(", ") : "status and logs only"}.`;
 }
 
 function ownerText(config: CompiledConfig, status: string): string {
@@ -52,6 +79,15 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
     } catch {
       out.push(`(handbook file ${config.handbook} is missing)`);
     }
+  }
+  const slot = worktreeSlot(config, root, actor.role, actor.instance);
+  if (slot) {
+    out.push(
+      [
+        "## Your checkout",
+        `Your worktree: ${slot.path} (branch ${slot.branch}). The main checkout ${root} is shared; the project's rules say who changes it. Prepared by: ${config.worktrees.setup ? `\`${config.worktrees.setup}\`` : "nothing"}.`,
+      ].join("\n"),
+    );
   }
 
   out.push(
@@ -132,6 +168,19 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
     }
     out.push(
       ["## Machine rules (bash)", ...machine, "Do not work around these rules (scripts, other shells); ask the role that owns the action."].join("\n"),
+    );
+  }
+
+  if (config.environments.size) {
+    const checkout = slot?.label ?? "main";
+    out.push(
+      [
+        "## Environments",
+        ...[...config.environments.values()].map((env) => envBullet(env, actor.role, !!slot)),
+        "`team_env` shows state; `team_env_logs` the logs; `team_env_action` acts. Start/restart/stop/run return at once; the result arrives as an `[env]` message (or inline with `wait`).",
+        `\`from\` defaults to your checkout (${checkout}); a shared copy serves one checkout at a time.`,
+        `A hold (hold/release) makes other roles' changes queue until release or ${Math.round(Math.max(...[...config.environments.values()].map((e) => e.holdMs)) / 60_000)} min; queued restarts of the same checkout run once.`,
+      ].join("\n"),
     );
   }
 

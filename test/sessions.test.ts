@@ -88,7 +88,7 @@ describe("role sessions, schedules, notifications", () => {
   test("a role resumes its last session unless it is open elsewhere or --new", async () => {
     const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: U, pid: process.pid, role: "qa" });
     await client.post(`/sessions/${qa.key}/unregister`, {});
-    expect(await client.post<LaunchPlan>("/launch", { role: "qa" })).toEqual({ role: "qa", instance: 1, label: "qa", sessionId: U, resumed: true });
+    expect(await client.post<LaunchPlan>("/launch", { role: "qa" })).toEqual({ role: "qa", instance: 1, label: "qa", sessionId: U, resumed: true, cwd: root });
     const fresh = await client.post<LaunchPlan>("/launch", { role: "qa", fresh: true });
     expect(fresh.resumed).toBe(false);
     expect(fresh.sessionId).not.toBe(U);

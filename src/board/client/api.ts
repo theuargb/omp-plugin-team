@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 
 export type { CardEvent } from "../../hub/events.ts";
 export type { BoardCard, BoardData } from "../../hub/hub.ts";
+export type { EnvActionResponse, EnvView } from "../../env/types.ts";
 export type { PromptFile } from "../../hub/prompts.ts";
 export type { RunCard } from "../../hub/reports.ts";
 export type { RunRecord, ScheduleView } from "../../schedule/scheduler.ts";

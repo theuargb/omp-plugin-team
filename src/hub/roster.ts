@@ -8,9 +8,11 @@ export interface RosterEntry {
   instance: number;
   sessionId: string;
   at: string;
+  /** The working directory the session was bound in (absent: the team root). */
+  cwd?: string;
 }
 
-type Stored = Record<string, { sessionId: string; at: string }>;
+type Stored = Record<string, { sessionId: string; at: string; cwd?: string }>;
 
 const slot = (role: string, instance: number) => `${role}#${instance}`;
 
@@ -29,10 +31,10 @@ export class Roster {
 
   get(role: string, instance: number): RosterEntry | undefined {
     const e = this.entries[slot(role, instance)];
-    return e ? { role, instance, sessionId: e.sessionId, at: e.at } : undefined;
+    return e ? { role, instance, sessionId: e.sessionId, at: e.at, cwd: e.cwd } : undefined;
   }
 
-  set(role: string, instance: number, sessionId: string): void {
+  set(role: string, instance: number, sessionId: string, cwd?: string): void {
     const key = slot(role, instance);
     let changed = false;
     for (const [k, e] of Object.entries(this.entries)) {
@@ -41,8 +43,9 @@ export class Roster {
         changed = true;
       }
     }
-    if (this.entries[key]?.sessionId !== sessionId) {
-      this.entries[key] = { sessionId, at: isoNow() };
+    const entry = this.entries[key];
+    if (entry?.sessionId !== sessionId || (cwd !== undefined && entry.cwd !== cwd)) {
+      this.entries[key] = { sessionId, at: entry?.sessionId === sessionId ? entry.at : isoNow(), ...(cwd !== undefined && { cwd }) };
       changed = true;
     }
     if (changed) this.save();
@@ -60,7 +63,7 @@ export class Roster {
     return Object.entries(this.entries)
       .map(([key, e]) => {
         const at = key.lastIndexOf("#");
-        return { role: key.slice(0, at), instance: Number(key.slice(at + 1)), sessionId: e.sessionId, at: e.at };
+        return { role: key.slice(0, at), instance: Number(key.slice(at + 1)), sessionId: e.sessionId, at: e.at, cwd: e.cwd };
       })
       .sort((a, b) => a.role.localeCompare(b.role) || a.instance - b.instance);
   }

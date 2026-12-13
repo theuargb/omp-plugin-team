@@ -1,6 +1,7 @@
 // Blocks direct writes to the card tracker from bound sessions (and their subagents): cards change only through the
 // team_card_* tools, which enforce the workflow and stamp by/at/note.
-import { isAbsolute, relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const MUTATING_SHELL = /\b(mv|cp|rm|tee|truncate|sed\s+-i|perl\s+-i)\b/;
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -9,9 +10,19 @@ export function blockReason(trackerDir: string): string {
   return `team: card files change only through team_card_* tools (tracker: ${trackerDir})`;
 }
 
+/** `path` with symlinks resolved as far as it exists (a worktree's `reports` link points at the main checkout's). */
+function realish(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realish(parent), basename(path));
+  }
+}
+
 function inside(root: string, trackerAbs: string, target: string, unwrap: (p: string) => string): boolean {
-  const path = resolve(root, unwrap(target.trim()));
-  const rel = relative(trackerAbs, path);
+  const path = realish(resolve(root, unwrap(target.trim())));
+  const rel = relative(realish(trackerAbs), path);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 

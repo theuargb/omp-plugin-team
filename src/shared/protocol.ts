@@ -13,6 +13,8 @@ export interface RegisterRequest {
   pid: number;
   role: string;
   preferredInstance?: number;
+  /** The session's working directory (a worktree role binds in its worktree). */
+  cwd?: string;
 }
 
 export interface RegisterResponse {
@@ -65,6 +67,8 @@ export interface LaunchPlan {
   sessionId: string;
   /** true: the roster's session for this slot; false: a fresh id. */
   resumed: boolean;
+  /** Where the session runs: the slot's worktree, else the team root. */
+  cwd: string;
 }
 
 export interface RosterView {

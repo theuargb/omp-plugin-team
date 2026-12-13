@@ -22,6 +22,61 @@ export const conditionSchema = z
 
 const statusList = z.union([z.array(statusId).min(1), z.literal("*")]);
 
+const duration = z.string().regex(/^\d+[smh]$/, "durations: <n>s|m|h");
+const envName = z.string().regex(/^[a-z][a-z0-9-]*$/, "environment, service and task names: ^[a-z][a-z0-9-]*$");
+
+const serviceSchema = z
+  .object({
+    description: z.string().optional(),
+    /** Must stay in the foreground (the service lives while it runs), unless `detached`. */
+    start: z.string().min(1),
+    /** Readiness probe; exit 0 = ready. Absent: ready once started. */
+    ready: z.string().min(1).optional(),
+    /** Default "10m". */
+    readyTimeout: duration.optional(),
+    /** Runs before the process group gets SIGTERM. */
+    stop: z.string().min(1).optional(),
+    /** `start` daemonizes and exits 0 (e.g. `docker compose up -d`); `check` tells whether it still runs. */
+    detached: z.boolean().optional(),
+    check: z.string().min(1).optional(),
+    dependsOn: z.array(envName).optional(),
+    /** Resource held from spawn until ready or failed. */
+    startLock: z.string().optional(),
+  })
+  .strict();
+
+const taskSchema = z
+  .object({
+    description: z.string().optional(),
+    command: z.string().min(1),
+    dependsOn: z.array(envName).optional(),
+    /** What happens to the copy's running services: keep (default), stop before, or stop before and start after success. */
+    services: z.enum(["keep", "stop", "restart"]).optional(),
+    lock: z.string().optional(),
+    /** Default "1h". */
+    timeout: duration.optional(),
+  })
+  .strict();
+
+const envSchema = z
+  .object({
+    description: z.string().optional(),
+    /** Shown in the contract, board and results; `${slot}`, `${port:N}` … expand. */
+    url: z.string().optional(),
+    /** shared: one copy serving any checkout; per-worktree: one copy per worktree slot plus `@main`. Default shared. */
+    copies: z.enum(["shared", "per-worktree"]).optional(),
+    /** Checkout-relative working directory of every command. Default ".". */
+    cwd: z.string().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    services: z.record(envName, serviceSchema),
+    tasks: z.record(envName, taskSchema).optional(),
+    /** Roles allowed per action (start, stop, restart, hold, run, run:<task>); absent key = everyone. */
+    access: z.record(z.string().regex(/^(start|stop|restart|hold|run|run:[a-z][a-z0-9-]*)$/, "access keys: start|stop|restart|hold|run|run:<task>"), z.array(roleName)).optional(),
+    /** A hold lapses after this. Default 240. */
+    holdMinutes: z.number().int().min(1).max(1440).optional(),
+  })
+  .strict();
+
 export const configSchema = z
   .object({
     $schema: z.string().optional(),
@@ -38,6 +93,8 @@ export const configSchema = z
           prompt: z.string().optional(),
           maxInstances: z.number().int().min(1).max(9).optional(),
           description: z.string().optional(),
+          /** Each instance works in its own persistent git worktree (`worktrees`). */
+          worktree: z.boolean().optional(),
         })
         .strict(),
     ),
@@ -111,6 +168,22 @@ export const configSchema = z
       .optional(),
     /** Sessions bound to no role (the owner's): `allow` = never blocked (locks still apply); `enforce` = rules apply as role "owner". */
     ownerPolicy: z.enum(["allow", "enforce"]).optional(),
+    /** Per-role git worktrees (roles with `worktree: true`). */
+    worktrees: z
+      .object({
+        /** Default `../<root name>-worktrees`, relative to the root. */
+        dir: z.string().min(1).optional(),
+        /** Branch new `team/<slot>` branches start from. Default: the main checkout's current branch. */
+        base: z.string().min(1).optional(),
+        /** Shell command run in a worktree after creation and whenever `setupWhen` files change. */
+        setup: z.string().min(1).optional(),
+        setupWhen: z.array(z.string().min(1)).optional(),
+        setupLock: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    /** Services and tasks the hub runs for the team (dev stands, stacks, clusters). */
+    environments: z.record(envName, envSchema).optional(),
     /** Run logs shown on the board's Reports tab. */
     reports: z
       .record(
@@ -187,6 +260,54 @@ export interface RoleDef {
   prompt?: string;
   maxInstances: number;
   description?: string;
+  worktree: boolean;
+}
+
+export interface ServiceDef {
+  name: string;
+  description?: string;
+  start: string;
+  ready?: string;
+  readyTimeoutMs: number;
+  stop?: string;
+  detached: boolean;
+  check?: string;
+  dependsOn: string[];
+  startLock?: string;
+}
+
+export interface TaskDef {
+  name: string;
+  description?: string;
+  command: string;
+  dependsOn: string[];
+  services: "keep" | "stop" | "restart";
+  lock?: string;
+  timeoutMs: number;
+}
+
+export interface EnvDef {
+  id: string;
+  description?: string;
+  url?: string;
+  copies: "shared" | "per-worktree";
+  cwd: string;
+  env: Record<string, string>;
+  services: Map<string, ServiceDef>;
+  /** Services in start order (dependencies first). */
+  serviceOrder: string[];
+  tasks: Map<string, TaskDef>;
+  /** Action key (start, stop, restart, hold, run, run:<task>) → roles allowed; absent = everyone. */
+  access: Map<string, Set<string>>;
+  holdMs: number;
+}
+
+export interface WorktreesDef {
+  dir?: string;
+  base?: string;
+  setup?: string;
+  setupWhen: string[];
+  setupLock?: string;
 }
 
 export interface Column {
@@ -258,5 +379,7 @@ export interface CompiledConfig {
   reports: Map<string, ReportDef>;
   schedules: Map<string, ScheduleDef>;
   notify: NotifyDef;
+  environments: Map<string, EnvDef>;
+  worktrees: WorktreesDef;
   instanceLimit(role: RoleName): number;
 }

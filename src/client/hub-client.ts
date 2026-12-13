@@ -35,6 +35,8 @@ export class HubClient {
       method,
       unix: this.socket,
       signal,
+      // Env actions may wait up to 600 s for their result; long polls end on their own.
+      timeout: false,
       headers: body === undefined ? undefined : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });

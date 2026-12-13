@@ -15,6 +15,5 @@ timers are gone).
 |---|---|---|---|
 | 1 | [packaging.md](packaging.md) | publish to npm, bundle the hub (no bun requirement), versioned config migrations | — |
 | 2 | [trackers.md](trackers.md) | Trello and Jira as the tracker backend (source of truth); the board becomes the team console beside them | — |
-| 3 | [environments.md](environments.md) | environment adapters: host, docker-compose, qemu, Coolify (the "stand") | locks (shipped) |
-| 4 | [board-v2.md](board-v2.md) | board leftovers: auth for non-loopback access, more report kinds, stopping sessions | — |
-| 5 | [hardening.md](hardening.md) | known limits: one hub per root, socket auth, guard and policy heuristics, log growth | — |
+| 3 | [board-v2.md](board-v2.md) | board leftovers: auth for non-loopback access, more report kinds, stopping sessions | — |
+| 4 | [hardening.md](hardening.md) | known limits: one hub per root, socket auth, guard and policy heuristics, log growth | — |

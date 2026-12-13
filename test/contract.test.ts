@@ -20,6 +20,21 @@ describe("contract handbook", () => {
     }
   });
 
+  test("worktree roles get their checkout; every role sees environments with its own permissions", () => {
+    const root = tempRoot();
+    const implementer = renderContract(config, root, { role: "implementer", instance: 2 });
+    expect(implementer).toContain("## Your checkout");
+    expect(implementer).toContain("implementer-2 (branch team/implementer-2)");
+    expect(implementer).toContain("## Environments");
+    expect(implementer).toContain("**dev**");
+    expect(implementer).toContain("You may: start, restart.");
+    expect(implementer).toContain("defaults to your checkout (implementer#2)");
+    const qa = renderContract(config, root, { role: "qa", instance: 1 });
+    expect(qa).not.toContain("## Your checkout");
+    expect(qa).toContain("You may: start, stop, restart, run, hold.");
+    expect(qa).toContain("defaults to your checkout (main)");
+  });
+
   test("a missing handbook is named, not fatal", () => {
     const text = renderContract(config, tempRoot(), { role: "qa", instance: 1 });
     expect(text).toContain("(handbook file team.md is missing)");

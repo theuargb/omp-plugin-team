@@ -1,23 +1,48 @@
 // Where a team lives on disk. Dependency-free: the omp extension imports it.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export const CONFIG_FILE = join(".agents", "team.jsonc");
 export const DEFAULT_STATE_DIR = ".team";
 
-/** The team root: the nearest directory at or above `cwd` holding `.agents/team.jsonc`, or `$OMP_TEAM_CONFIG`'s. */
+/**
+ * The team root: the nearest directory at or above `cwd` holding `.agents/team.jsonc`, or `$OMP_TEAM_CONFIG`'s. A linked
+ * git worktree of a team's checkout belongs to that checkout's team (one hub, one tracker).
+ */
 export function findTeamRoot(cwd: string): string | undefined {
   const override = process.env.OMP_TEAM_CONFIG;
   if (override) return dirname(dirname(resolve(override)));
   let dir = resolve(cwd);
   for (;;) {
-    if (existsSync(join(dir, CONFIG_FILE))) return dir;
+    if (existsSync(join(dir, CONFIG_FILE))) return mainCheckoutOf(dir) ?? dir;
     const parent = dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+/** The main checkout of a linked worktree `dir` when that checkout holds a team config; undefined otherwise (no git spawn). */
+export function mainCheckoutOf(dir: string): string | undefined {
+  let gitFile: string;
+  try {
+    gitFile = readFileSync(join(dir, ".git"), "utf8");
+  } catch {
+    return undefined; // no .git, or a directory (a main checkout)
+  }
+  const m = /^gitdir:\s*(.+)$/m.exec(gitFile);
+  if (!m) return undefined;
+  const gitDir = resolve(dir, m[1]!.trim());
+  let common: string;
+  try {
+    common = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
+  } catch {
+    return undefined; // submodules have no commondir
+  }
+  if (basename(common) !== ".git") return undefined;
+  const main = dirname(common);
+  return existsSync(join(main, CONFIG_FILE)) ? main : undefined;
 }
 
 export function configPath(root: string): string {
@@ -61,5 +86,7 @@ export function hubFiles(state: string) {
     roster: join(state, "roster.json"),
     schedules: join(state, "schedules.json"),
     runs: join(state, "runs"),
+    env: join(state, "env"),
+    worktrees: join(state, "worktrees"),
   };
 }

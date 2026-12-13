@@ -8,6 +8,7 @@ import { Contracts } from "./Contracts.tsx";
 import { useLiveFeed } from "./live.ts";
 import { Prompts } from "./Prompts.tsx";
 import { Reports } from "./Reports.tsx";
+import { Environments } from "./Environments.tsx";
 import { Team } from "./Team.tsx";
 
 export function App() {
@@ -18,6 +19,7 @@ export function App() {
   const tabs: [string, string][] = [
     ["cards", "Cards"],
     ["team", "Team"],
+    ...(data?.environments?.length ? ([["envs", "Environments"]] as [string, string][]) : []),
     ["prompts", "Prompts"],
     ...(data?.reports.length ? ([["reports", "Reports"]] as [string, string][]) : []),
     ["contracts", "Contracts"],
@@ -53,6 +55,8 @@ export function App() {
           board.isPending && <Loader m="md" />
         ) : current === "team" ? (
           <Team data={data} />
+        ) : current === "envs" ? (
+          <Environments data={data} />
         ) : current === "prompts" ? (
           <Prompts />
         ) : current === "reports" ? (

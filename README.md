@@ -30,6 +30,10 @@ flowchart LR
   a `[cards]` turn. Changes back go to the same instance that handed the work off.
 - **Live contract**: each session's system prompt gets the role's prompt file plus the rules rendered from config on
   every turn. Edit `team.jsonc` or a prompt and the next turn sees it — no restarts.
+- **Environments**: services and tasks supervised by the hub (start/stop/restart/hold, per-role access, async `[env]`
+  results). See [docs/environments.md](docs/environments.md).
+- **Worktrees**: `worktree: true` gives each role instance a persistent git worktree. See
+  [docs/environments.md](docs/environments.md#worktrees-and-rolesrworktree).
 - **Board** for the owner: config-driven columns, drag to move (with a note), comments, assign, sessions, inbox,
   message a role, per-role contracts.
 
@@ -136,6 +140,8 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `verbs` | `VERB → { to?, from?, args?, description? }` for `team_send` |
 | `board` | `{ port?, tmuxSession?, columns?: [{ id, label, statuses: [status \| { status, when }], drop?: [{ status, when? }] }] }` |
 | `resources` | `name → { capacity? (1), scope?: "machine" (every team on this PC, default) \| "root", description? }` |
+| `environments` | `id → { description?, url?, copies?, cwd?, env?, services, tasks?, access?, holdMinutes? }`: supervised services and tasks, see [docs/environments.md](docs/environments.md) |
+| `worktrees` | `{ dir?, base?, setup?, setupWhen?, setupLock? }`; `roles.<r>.worktree: true` enables a worktree per instance, see [docs/environments.md](docs/environments.md) |
 | `policy` | first match per command segment: `{ match: regex, unless?: regex, allow?: [roles] ([] = nobody), mainOnly?, lock?: resource, description?, reason? }` |
 | `ownerPolicy` | `"allow"` (default: unbound sessions are never blocked) or `"enforce"` (rules apply to them as role `owner`) |
 | `reports` | `id → { title, kind: "allure-history", file }`: JSONL run logs shown on the Reports tab |
@@ -157,5 +163,5 @@ bun run check    # tsc
 bun test         # engine, tracker, router, hub process, board API, policy, locks, cron, scheduler, sessions, guard, init
 ```
 
-Deferred work: [docs/followups/](docs/followups/README.md) (packaging, Trello/Jira, environments,
+Deferred work: [docs/followups/](docs/followups/README.md) (packaging, Trello/Jira,
 board leftovers, hardening).

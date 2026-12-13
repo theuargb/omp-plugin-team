@@ -60,8 +60,8 @@ const handleSocketGuarded = guarded(hub, handleSocket);
 const socketServer = Bun.serve({
   unix: sock,
   fetch(req, server) {
-    // Long polls hold a request for up to 60 s; the default idle timeout is 10 s.
-    server.timeout(req, 120);
+    // Long polls hold a request for up to 60 s; the default idle timeout is 10 s. Env actions wait up to 600 s.
+    server.timeout(req, new URL(req.url).pathname === "/env/action" ? 0 : 120);
     return handleSocketGuarded(req);
   },
 });
@@ -79,8 +79,9 @@ function serveBoard(port: number): Bun.Server<undefined> {
     routes: { "/": boardPage },
     development: process.env.OMP_TEAM_BOARD_DEV === "1",
     fetch(req, server) {
-      // The live feed stays open; it pings every 20 s.
-      if (new URL(req.url).pathname === "/api/events") server.timeout(req, 0);
+      // The live feed stays open (it pings every 20 s); session starts may run a worktree setup; env actions may wait.
+      const path = new URL(req.url).pathname;
+      if (path === "/api/events" || path === "/api/sessions/start" || path === "/api/env/action") server.timeout(req, 0);
       return handleBoardGuarded(req);
     },
   });

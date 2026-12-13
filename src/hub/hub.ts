@@ -2,13 +2,16 @@
 // the wake router. Every card change goes through the workflow engine with the actor taken from the session key.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, loadConfig, OWNER } from "../config/load.ts";
 import type { CompiledConfig, ScheduleDef } from "../config/schema.ts";
 import { labelOf, renderContract, titlePrefix } from "../contract/render.ts";
+import { Environments } from "../env/manager.ts";
+import type { EnvActionResponse, EnvActor, EnvRequest, EnvView } from "../env/types.ts";
+import { prepareWorktree, worktreeSlot } from "../worktree/worktree.ts";
 import { configPath, hubFiles, stateDir } from "../shared/paths.ts";
 import { Mutex } from "../shared/mutex.ts";
 import { isoNow } from "../shared/time.ts";
@@ -89,6 +92,7 @@ export interface BoardData {
   roster: RosterView[];
   schedules: ScheduleView[];
   notices: Notice[];
+  environments: EnvView[];
 }
 
 export interface HubOptions {
@@ -119,6 +123,7 @@ export class Hub {
   readonly roster: Roster;
   readonly scheduler: Scheduler;
   readonly notifier: Notifier;
+  readonly envs: Environments;
   readonly mutex = new Mutex();
   readonly version: string;
   boardUrl?: string;
@@ -156,9 +161,26 @@ export class Hub {
       },
       { state: persist ? files.schedules : undefined, runs: persist ? files.runs : join(tmpdir(), "omp-team-runs") },
     );
+    this.envs = new Environments(
+      {
+        root,
+        config: () => this.requireConfig(),
+        deliver: (to, content) => {
+          this.inbox.enqueue({ to, kind: "wake", content });
+          this.changed();
+        },
+        notify: (title, text) => this.notify("env", title, text),
+        changed: () => this.changed(),
+        isAlive: options.isAlive ?? pidAlive,
+        live: (role, instance) => !!this.sessions.instance(role, instance),
+        checkoutPath: (label) => this.checkoutPath(label),
+        now: () => new Date(),
+      },
+      persist ? files.env : join(tmpdir(), `omp-team-env-${process.pid}`),
+    );
   }
 
-  notify(kind: "owner-ping" | "schedule" | "stuck", title: string, text: string): void {
+  notify(kind: "owner-ping" | "schedule" | "stuck" | "env", title: string, text: string): void {
     this.notifier.send(kind, title, text);
     this.changed();
   }
@@ -182,8 +204,14 @@ export class Hub {
     } catch (error) {
       throw new Error((error as Error).message);
     }
+    const args = ["-p", "--session-id", plan.sessionId, "--auto-approve", "--wait-async", "--max-time", def.maxTime, prompt];
+    // A worktree role prepares its worktree first (the CLI holds the setup lock), then runs omp there.
+    const [command, argv] =
+      plan.cwd === this.root
+        ? [omp, args]
+        : ["bash", ["-c", '"$0" "$1" worktree prepare "$2" && cd "$3" && exec "${@:4}"', process.execPath, CLI_PATH, plan.label, plan.cwd, omp, ...args]];
     const fd = openSync(log, "a");
-    const child = spawn(omp, ["-p", "--session-id", plan.sessionId, "--auto-approve", "--wait-async", "--max-time", def.maxTime, prompt], {
+    const child = spawn(command, argv, {
       cwd: this.root,
       detached: true,
       stdio: ["ignore", fd, fd],
@@ -263,6 +291,7 @@ export class Hub {
     if (this.config) {
       this.scheduler.tick(this.config);
       this.checkStuck(this.config);
+      await this.envs.tick();
     }
     if (this.config?.resources.size) {
       const locks = JSON.stringify(readLocks(this.config, this.root));
@@ -334,7 +363,7 @@ export class Hub {
   register(req: RegisterRequest): RegisterResponse {
     const config = this.requireConfig();
     const session = this.sessions.register(req);
-    this.roster.set(session.role, session.instance, req.sessionId);
+    this.roster.set(session.role, session.instance, req.sessionId, req.cwd);
     this.inbox.rebalance();
     this.changed();
     return {
@@ -364,14 +393,32 @@ export class Hub {
       }
     }
     const label = labelOf(config, role, instance);
+    const cwd = this.launchCwd(role, instance);
     const entry = this.roster.get(role, instance);
-    if (opts.fresh || !entry) return { role, instance, label, sessionId: randomUUID(), resumed: false };
+    // omp stores sessions per cwd: a session bound elsewhere (e.g. before the role got a worktree) is not resumed.
+    if (opts.fresh || !entry || (entry.cwd ?? this.root) !== cwd) return { role, instance, label, sessionId: randomUUID(), resumed: false, cwd };
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     if (leaseHeld(omp, [entry.sessionId]).has(entry.sessionId)) {
       throw new HttpError(409, `team: ${label}'s session ${entry.sessionId} is open in another omp process; close it there, or start with --new`);
     }
-    return { role, instance, label, sessionId: entry.sessionId, resumed: true };
+    return { role, instance, label, sessionId: entry.sessionId, resumed: true, cwd };
+  }
+
+  /** Where `role`'s `instance` runs: its worktree, else the team root. */
+  private launchCwd(role: string, instance: number): string {
+    return worktreeSlot(this.requireConfig(), this.root, role, instance)?.path ?? this.root;
+  }
+
+  /** The directory of a checkout label: `main` (the team root) or a worktree slot like `implementer#2`. */
+  private checkoutPath(label: string): string {
+    if (label === "main") return this.root;
+    const config = this.requireConfig();
+    const { role, instance } = this.slotOf(label);
+    const slot = worktreeSlot(config, this.root, role, instance);
+    if (!slot) throw new HttpError(400, `team: ${label} has no worktree; checkouts: main or a worktree slot`);
+    if (!existsSync(slot.path)) throw new HttpError(409, `team: ${slot.label}'s worktree does not exist yet (omp-team worktree prepare ${slot.label})`);
+    return slot.path;
   }
 
   rosterView(): RosterView[] {
@@ -402,7 +449,7 @@ export class Hub {
     if (!SESSION_ID.test(sessionId)) throw new HttpError(400, "team: session ids are lowercase UUIDs");
     const live = this.sessions.instance(role, instance);
     if (live && live.sessionId !== sessionId) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is running another session; stop it first`);
-    this.roster.set(role, instance, sessionId);
+    this.roster.set(role, instance, sessionId, this.launchCwd(role, instance));
     this.changed();
     return this.rosterView().find((e) => e.role === role && e.instance === instance)!;
   }
@@ -692,7 +739,37 @@ export class Hub {
       roster: this.rosterView(),
       schedules: this.scheduler.list(config),
       notices: this.notifier.recent().slice(0, 20),
+      environments: this.envs.list(),
     };
+  }
+
+  // ---- environments
+
+  /** The env actor of a session key; no key: the owner (CLI, board). */
+  envActor(key?: string): EnvActor {
+    const config = this.requireConfig();
+    if (!key) return { role: OWNER, instance: 0, label: OWNER, checkout: "main" };
+    const s = this.sessions.get(key);
+    if (!s) throw new HttpError(401, "team: unknown session key; re-register (restart omp or /team)");
+    const slot = worktreeSlot(config, this.root, s.role, s.instance);
+    return { role: s.role, instance: s.instance, label: labelOf(config, s.role, s.instance), checkout: slot?.label ?? "main" };
+  }
+
+  envList(key?: string): EnvView[] {
+    return this.envs.list(this.envActor(key));
+  }
+
+  async envAction(key: string | undefined, input: EnvRequest, waitSeconds = 0): Promise<EnvActionResponse> {
+    const actor = this.envActor(key);
+    const res = this.envs.request(actor, input);
+    const wait = Math.min(600, Math.max(0, Math.floor(waitSeconds)));
+    if (!res.op || wait === 0) return res;
+    const { text } = await this.envs.wait(res.op.id, wait * 1000, actor.label);
+    return { op: res.op, text };
+  }
+
+  envLogs(copy: string, q: { service?: string; task?: string; lines?: number }) {
+    return this.envs.logs(copy, q);
   }
 
   // ---- console services
@@ -723,7 +800,7 @@ export class Hub {
   }
 
   /** Opens (or resumes) an omp session bound to `role` in a tmux window (new tmux session when it does not exist). */
-  startSession(role: string, opts: { instance?: number; fresh?: boolean } = {}): { detail: string } {
+  async startSession(role: string, opts: { instance?: number; fresh?: boolean } = {}): Promise<{ detail: string }> {
     const config = this.requireConfig();
     if (!config.instanceLimit(role)) throw new HttpError(404, `team: unknown role ${role}`);
     const tmux = Bun.which("tmux");
@@ -731,12 +808,20 @@ export class Hub {
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     const plan = this.launchPlan(role, opts);
+    const slot = worktreeSlot(config, this.root, role, plan.instance);
+    if (slot) {
+      try {
+        await prepareWorktree(config, this.root, slot);
+      } catch (error) {
+        throw new HttpError(500, (error as Error).message);
+      }
+    }
     const s = config.tmuxSession;
     const exists = Bun.spawnSync([tmux, "has-session", "-t", `=${s}`], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
     const where = exists ? ["new-window", "-d", "-t", `${s}:`] : ["new-session", "-d", "-s", s];
     const window = plan.instance === 1 ? role : `${role}-${plan.instance}`;
     const env = ["-e", `OMP_TEAM_ROLE=${role}`, "-e", `OMP_TEAM_INSTANCE=${plan.instance}`];
-    const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", this.root, ...env, omp, "--session-id", plan.sessionId], { stderr: "pipe", stdout: "ignore" });
+    const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", plan.cwd, ...env, omp, "--session-id", plan.sessionId], { stderr: "pipe", stdout: "ignore" });
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
     const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
     return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };

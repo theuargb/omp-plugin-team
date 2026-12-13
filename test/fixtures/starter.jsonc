@@ -8,9 +8,9 @@
   // Session roles. The title of a bound session starts with "<emoji> <TAG>[#N]: ".
   "roles": {
     "director": { "tag": "DIRECTOR", "emoji": "🎬", "prompt": ".agents/prompts/agent-director.md", "description": "Orchestrates, talks to the owner, files product cards" },
-    "implementer": { "tag": "AGENT", "emoji": "🔁", "prompt": ".agents/prompts/agent-implementer.md", "maxInstances": 3, "description": "Codes, never commits" },
-    "review": { "tag": "REVIEW", "emoji": "🕵️", "prompt": ".agents/prompts/agent-review.md", "description": "The only committer: reviews, commits, pushes, tags rc releases" },
-    "qa": { "tag": "QA", "emoji": "📸", "prompt": ".agents/prompts/agent-qa.md", "description": "Tests on the local stand, owns the dev stand" },
+    "implementer": { "tag": "AGENT", "emoji": "🔁", "prompt": ".agents/prompts/agent-implementer.md", "maxInstances": 3, "worktree": true, "description": "Codes in its own worktree, commits slug branches" },
+    "review": { "tag": "REVIEW", "emoji": "🕵️", "prompt": ".agents/prompts/agent-review.md", "worktree": true, "description": "Reviews slug branches, lands them on trunk, pushes, tags rc releases" },
+    "qa": { "tag": "QA", "emoji": "📸", "prompt": ".agents/prompts/agent-qa.md", "description": "Tests on the local stand; holds the dev environment during sweeps" },
     "business": { "tag": "FLOWS", "emoji": "🗺️", "prompt": ".agents/prompts/agent-business-flows.md", "description": "Business/UX review of designs and builds" },
     "insights": { "tag": "INSGHT", "emoji": "🔭", "prompt": ".agents/prompts/agent-insights.md", "description": "Telemetry (Sentry, Cloudflare, DB) → findings" },
     "upstream": { "tag": "WEEKLY", "emoji": "📅", "prompt": ".agents/prompts/agent-upstream-update.md", "description": "Scheduled core-update runs" },
@@ -99,8 +99,39 @@
     "PUSHED": { "from": ["review"], "description": "pushed" },
     "TAG": { "from": ["review"], "args": "<tag> <sha> <class>", "description": "an rc tag was cut" },
     "QA-RUN": { "to": ["review"], "from": ["qa"], "args": "<runId>: <report>; new Q1/Q2, reopened ids", "description": "a QA run's summary for review" },
-    "STAND": { "to": ["qa"], "args": "restart|reset|status", "description": "dev stand operations (QA owns the stand)" },
     "INFRA": { "to": ["deploy"], "description": "live infrastructure request" }
+  },
+
+  // Per-role git worktrees: implementers and review work in ../cloudflare-os-starter-worktrees/<name> (branch team/<name>).
+  "worktrees": {
+    "dir": "../cloudflare-os-starter-worktrees",
+    "base": "trunk",
+    "setup": "\"$OMP_TEAM_MAIN\"/.agents/bin/worktree-setup",
+    "setupWhen": ["pnpm-lock.yaml", "pnpm-workspace.yaml", "cloudflare-os/pnpm-lock.yaml", ".agents/bin/worktree-setup"],
+    "setupLock": "machine-heavy"
+  },
+
+  // Team environments supervised by the hub. One shared dev stand (port 8787 and the smtk-pg container are fixed).
+  "environments": {
+    "dev": {
+      "description": "the local dev stand: pnpm dev dev (Postgres smtk-pg, one Wrangler for every Worker), single origin, built once at start",
+      "url": "http://localhost:8787",
+      "env": { "LOCAL_ADMIN_USERNAME": "qa_admin" },
+      "services": {
+        "app": { "start": "exec pnpm dev dev", "ready": "curl -s -o /dev/null --max-time 3 http://localhost:8787", "readyTimeout": "20m", "startLock": "machine-heavy" }
+      },
+      "tasks": {
+        "reset": { "description": "restore QA's golden data (agent-qa.md §3.3)", "command": ".agents/bin/stand-reset", "services": "restart", "lock": "machine-heavy", "timeout": "1h" },
+        "wipe": { "description": "start once with --clean-data (empty database), then stop (agent-qa.md §3.2)", "command": ".agents/bin/stand-wipe", "services": "stop", "lock": "machine-heavy", "timeout": "30m" }
+      },
+      "access": {
+        "start": ["qa", "implementer", "review", "business"],
+        "restart": ["qa", "implementer", "review", "business"],
+        "stop": ["qa"],
+        "hold": ["qa"],
+        "run": ["qa"]
+      }
+    }
   },
 
   // Machine discipline: named locks bash commands queue on, and who may run what (first matching rule per command).
@@ -110,10 +141,8 @@
   // Sessions bound to no role (yours) are never blocked; they still queue on locks.
   "ownerPolicy": "allow",
   "policy": [
-    { "match": "\\.agents/bin/stand\\s+(start|stop|restart)\\b", "allow": ["qa"], "mainOnly": true, "description": "start/stop/restart the dev stand",
-      "reason": "Only 📸 QA (the stand keeper) starts, stops or rebuilds the dev stand. Ask it: team_send to qa, verb STAND." },
     { "match": "^(pnpm(\\s+(-F|--filter|-C|--dir|--workspace-dir|--reporter)\\s+\\S+|\\s+-\\S+)*\\s+(run\\s+)?dev\\b|pnpm(\\s+run)?\\s+infra\\s+dev\\b|(npx\\s+|pnpm\\s+exec\\s+)?wrangler\\s+dev\\b)",
-      "allow": [], "description": "run a dev server", "reason": "The dev stand runs only through .agents/bin/stand (QA). Ask QA: team_send to qa, verb STAND." },
+      "allow": [], "description": "run a dev server", "reason": "The dev stand is the team environment dev: team_env_action {action: \"restart\"} (results arrive as an [env] message)." },
     { "match": "^(npx\\s+|pnpm\\s+exec\\s+)?wrangler\\s+(deploy|publish|delete|secret|rollback|versions)\\b", "unless": "--dry-run\\b",
       "allow": ["deploy"], "mainOnly": true, "description": "wrangler commands that change Cloudflare", "reason": "Only 🏗️ DEPLOY changes live deployments and Cloudflare. Ask it: team_send to deploy, verb INFRA." },
     { "match": "^(npx\\s+|pnpm\\s+exec\\s+)?wrangler\\s+(r2|kv|d1|queues|hyperdrive)\\b.*\\b(put|delete|create|update|bulk|rename|execute|migrations)\\b", "unless": "--local\\b",

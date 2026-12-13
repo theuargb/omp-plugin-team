@@ -34,6 +34,23 @@ describe("config", () => {
     expect(() => parseConfig(withRule('{ "match": "x", "allow": ["ghost"] }'))).toThrow(/policy\[0\]\.allow\[0\]: unknown role "ghost"/);
   });
 
+  test("environments are cross-checked", () => {
+    const base = readFileSync(STARTER, "utf8");
+    const withEnv = (body: string, text = base) => text.replace('"environments": {', `"environments": { "x": ${body},`);
+    const svc = (extra = "") => `"a": { "start": "sleep 1"${extra} }`;
+    expect(() => parseConfig(withEnv(`{ "services": { ${svc(', "dependsOn": ["b"]')} } }`))).toThrow(/environments\.x\.services\.a\.dependsOn: unknown "b"/);
+    expect(() =>
+      parseConfig(withEnv(`{ "services": { ${svc(', "dependsOn": ["b"]')}, "b": { "start": "x", "dependsOn": ["a"] } } }`)),
+    ).toThrow(/dependency cycle: a → b → a/);
+    expect(() => parseConfig(withEnv(`{ "services": { ${svc(', "detached": true, "stop": "x"')} } }`))).toThrow(/a detached service needs check and stop/);
+    expect(() => parseConfig(withEnv(`{ "services": { ${svc(', "startLock": "nope"')} } }`))).toThrow(/services\.a\.startLock: unknown resource "nope"/);
+    expect(() => parseConfig(withEnv(`{ "services": { ${svc()} }, "access": { "run:nope": ["qa"] } }`))).toThrow(/access\.run:nope: unknown task "nope"/);
+    const noWorktrees = base.replaceAll('"worktree": true, ', "");
+    expect(() => parseConfig(withEnv(`{ "copies": "per-worktree", "services": { ${svc()} } }`, noWorktrees))).toThrow(
+      /environments\.x\.copies: "per-worktree" needs a role with worktree: true/,
+    );
+  });
+
   test("schedules are cross-checked", () => {
     const base = readFileSync(STARTER, "utf8");
     const withSchedule = (body: string) => base.replace('"schedules": {', `"schedules": { "x": ${body},`);

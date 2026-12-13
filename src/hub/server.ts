@@ -1,6 +1,7 @@
 // HTTP surface of the hub. The unix socket serves the agents (actor = the session key); the loopback TCP listener
 // serves the owner's board API (actor = owner), guarded against DNS rebinding and cross-site writes. The board page
 // itself is the React app in src/board/client/, served by main.ts.
+import { ENV_ACTIONS, type EnvAction, type EnvRequest } from "../env/types.ts";
 import { HttpError } from "./errors.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
 
@@ -38,6 +39,19 @@ const optStrings = (v: unknown, name: string): string[] | undefined => {
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new HttpError(400, `team: ${name} must be an array of strings`);
   return v as string[];
 };
+
+function envRequest(b: Record<string, unknown>): EnvRequest {
+  const action = b.action;
+  if (typeof action !== "string" || !ENV_ACTIONS.includes(action as EnvAction)) throw new HttpError(400, `team: action must be one of ${ENV_ACTIONS.join(", ")}`);
+  return { env: optStr(b.env), action: action as EnvAction, service: optStr(b.service), task: optStr(b.task), from: optStr(b.from), reason: optStr(b.reason) };
+}
+
+const envWait = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function envLogsQuery(q: URLSearchParams) {
+  const lines = Number(q.get("lines") ?? 200);
+  return { service: q.get("service") ?? undefined, task: q.get("task") ?? undefined, lines: Number.isFinite(lines) ? lines : 200 };
+}
 
 async function cardOp(hub: Hub, op: string, b: Record<string, unknown>, actor: { role: string; instance: number }) {
   switch (op) {
@@ -85,6 +99,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
           pid: Number(b.pid),
           role: str(b.role, "role"),
           preferredInstance: typeof b.preferredInstance === "number" ? b.preferredInstance : undefined,
+          cwd: optStr(b.cwd),
         }),
       );
     }
@@ -116,6 +131,12 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
     return json(hub.checkPolicy({ key: optStr(b.key), command: str(b.command, "command"), sub: b.sub === true }));
   }
   if (method === "GET" && url.pathname === "/queue") return json(await hub.queue(key ?? ""));
+  if (method === "GET" && url.pathname === "/env") return json({ environments: hub.envList(key ?? undefined) });
+  if (method === "POST" && url.pathname === "/env/action") {
+    const b = await body(req);
+    return json(await hub.envAction(optStr(b.key), envRequest(b), envWait(b.wait)));
+  }
+  if (method === "GET" && url.pathname === "/env/logs") return json(hub.envLogs(str(url.searchParams.get("copy"), "copy"), envLogsQuery(url.searchParams)));
   if (parts[0] === "cards") {
     if (method === "POST" && parts[1]) {
       const b = await body(req);
@@ -218,7 +239,14 @@ export async function handleBoard(hub: Hub, req: Request): Promise<Response> {
   }
   if (method === "POST" && parts[1] === "sessions" && parts[2] === "start") {
     const b = await body(req);
-    return json(hub.startSession(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
+    return json(await hub.startSession(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
+  }
+  if (method === "POST" && parts[1] === "env" && parts[2] === "action") {
+    const b = await body(req);
+    return json(await hub.envAction(undefined, envRequest(b), envWait(b.wait)));
+  }
+  if (method === "GET" && parts[1] === "env" && parts[2] === "logs") {
+    return json(hub.envLogs(str(url.searchParams.get("copy"), "copy"), envLogsQuery(url.searchParams)));
   }
   if (method === "POST" && parts[1] === "schedules" && parts[2] && parts[3] === "run") return json({ run: hub.runSchedule(parts[2]) });
   if (method === "GET" && parts[1] === "schedules" && parts[2] && parts[3] === "log") {

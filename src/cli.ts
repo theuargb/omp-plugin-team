@@ -9,11 +9,15 @@ import { fileURLToPath } from "node:url";
 import { HubClient, HubError, isConnectionError } from "./client/hub-client.ts";
 import { ConfigError, loadConfig } from "./config/load.ts";
 import { renderContract } from "./contract/render.ts";
+import { envCopies } from "./env/copies.ts";
+import { envDetail, envLine } from "./env/format.ts";
+import { ENV_ACTIONS, type EnvAction, type EnvActionResponse, type EnvView } from "./env/types.ts";
 import { acquire, type LockSpec, LockTimeoutError, lockDirs, readLocks, specsFor } from "./locks/locks.ts";
 import { configPath, findTeamRoot, serviceFile, serviceName, stateDir } from "./shared/paths.ts";
 import type { Health, LaunchPlan, RosterView, WhoResponse } from "./shared/protocol.ts";
 import { countCards, formatReport, PLUGIN_DIR, PRESETS, type Preset, renderConfig, runInit } from "./setup/init.ts";
 import { installService, lingerOff, serviceState, serviceVerb, stopHub, uninstallService, waitHealthy } from "./setup/service.ts";
+import { listWorktrees, prepareWorktree, removeWorktree, slotOf, worktreeSlot } from "./worktree/worktree.ts";
 
 const HUB_MAIN = fileURLToPath(new URL("./hub/main.ts", import.meta.url));
 
@@ -36,6 +40,14 @@ const USAGE = `omp-team — a team of role agents for oh-my-pi
   omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>
                                  run <cmd> holding the named resource locks (exit 75: gave up waiting)
   omp-team locks                      resource locks: holders and waiters
+  omp-team env [list] | show <copy>   team environments: services, url, served checkout, hold, queue
+  omp-team env logs <copy> [--service S | --task T] [--lines N]
+  omp-team env start|stop|restart <copy> [--service S] [--from SLOT]
+  omp-team env run <copy> <task> [--from SLOT]
+  omp-team env hold <copy> --reason R | release <copy>
+  omp-team worktree [list]            per-role worktrees: path, branch, prepared, head
+  omp-team worktree prepare <role>[#N]   create the worktree and run its setup when its inputs changed
+  omp-team worktree remove <role>[#N] [--force]
 `;
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -61,13 +73,98 @@ async function startCommand(args: string[]): Promise<void> {
   const client = new HubClient(root);
   await client.ensureHub();
   const plan = await client.post<LaunchPlan>("/launch", { role, instance, fresh });
-  console.error(`omp-team: ${plan.label} ${plan.resumed ? "resumes" : "starts new"} session ${plan.sessionId}`);
+  const config = loadConfig(root);
+  const slot = worktreeSlot(config, root, role, plan.instance);
+  if (slot) await prepareVerbose(config, root, slot);
+  console.error(`omp-team: ${plan.label} ${plan.resumed ? "resumes" : "starts new"} session ${plan.sessionId}${plan.cwd === root ? "" : ` in ${plan.cwd}`}`);
   const child = Bun.spawn(["omp", "--session-id", plan.sessionId, ...rest], {
-    cwd: root,
+    cwd: plan.cwd,
     stdio: ["inherit", "inherit", "inherit"],
     env: { ...process.env, OMP_TEAM_ROLE: role, OMP_TEAM_INSTANCE: String(plan.instance) },
   });
   process.exit(await child.exited);
+}
+
+/** Prepares a worktree with its setup output on stderr, announced only when the setup runs. */
+async function prepareVerbose(config: ReturnType<typeof loadConfig>, root: string, slot: ReturnType<typeof slotOf>): Promise<void> {
+  let announced = false;
+  await prepareWorktree(config, root, slot, {
+    onOutput: (text) => {
+      if (!announced) console.error(`omp-team: preparing worktree ${slot.name} (${slot.path})`);
+      announced = true;
+      process.stderr.write(text);
+    },
+  });
+}
+
+async function worktreeCommand(args: string[]): Promise<void> {
+  const root = requireRoot();
+  const config = loadConfig(root);
+  const sub = args[0] ?? "list";
+  if (sub === "list") {
+    const all = listWorktrees(config, root);
+    if (!all.length) return void console.log("no role has a worktree (roles.<role>.worktree)");
+    for (const w of all) {
+      const state = !w.exists ? "not created" : w.prepared ? "prepared" : "needs setup";
+      console.log(`${w.label.padEnd(16)} ${w.path}  ${w.branch}  ${state}${w.head ? `  ${w.head}${w.dirty ? "+dirty" : ""}` : ""}`);
+    }
+    return;
+  }
+  const target = args[1];
+  if (!target || (sub !== "prepare" && sub !== "remove")) throw new Error("usage: omp-team worktree [list] | prepare <role>[#N] | remove <role>[#N] [--force]");
+  const slot = slotOf(config, root, target);
+  if (sub === "prepare") {
+    await prepareVerbose(config, root, slot);
+    return void console.log(slot.path);
+  }
+  const client = new HubClient(root);
+  await client.ensureHub();
+  const who = await client.get<WhoResponse>("/who");
+  if (who.sessions.some((s) => s.role === slot.role && s.instance === slot.instance)) throw new Error(`team: ${slot.label} is running; stop it first`);
+  removeWorktree(config, root, slot, args.includes("--force"));
+  console.log(`removed ${slot.path} (branch ${slot.branch} kept)`);
+}
+
+async function envCommand(args: string[]): Promise<void> {
+  const client = new HubClient(requireRoot());
+  await client.ensureHub();
+  const sub = args[0] ?? "list";
+  if (sub === "list" || sub === "show") {
+    const { environments } = await client.get<{ environments: EnvView[] }>("/env");
+    if (!environments.length) return void console.log("no environments configured");
+    if (sub === "list") return void console.log(environments.map(envLine).join("\n"));
+    const view = environments.find((v) => v.copy === args[1]) ?? environments.find((v) => v.env === args[1]);
+    if (!view) throw new Error(`team: no environment copy ${args[1] ?? ""} (copies: ${environments.map((v) => v.copy).join(", ")})`);
+    return void console.log(envDetail(view));
+  }
+  if (sub === "logs") {
+    const copy = args[1];
+    if (!copy) throw new Error("usage: omp-team env logs <copy> [--service S | --task T] [--lines N]");
+    const q = new URLSearchParams({ copy, lines: flag(args, "--lines") ?? "200" });
+    for (const name of ["service", "task"]) {
+      const value = flag(args, `--${name}`);
+      if (value) q.set(name, value);
+    }
+    const r = await client.get<{ file: string; text: string }>(`/env/logs?${q}`);
+    console.error(r.file);
+    return void process.stdout.write(r.text.endsWith("\n") || !r.text ? r.text : `${r.text}\n`);
+  }
+  if (!ENV_ACTIONS.includes(sub as EnvAction)) throw new Error(`unknown env command ${sub}\n${USAGE}`);
+  const copy = args[1];
+  if (!copy || copy.startsWith("-")) throw new Error(`usage: omp-team env ${sub} <copy>${sub === "run" ? " <task>" : ""}`);
+  const task = sub === "run" ? args[2] : undefined;
+  if (sub === "run" && (!task || task.startsWith("-"))) throw new Error("usage: omp-team env run <copy> <task>");
+  const r = await client.post<EnvActionResponse>("/env/action", {
+    env: copy,
+    action: sub,
+    task,
+    service: flag(args, "--service"),
+    from: flag(args, "--from"),
+    reason: flag(args, "--reason"),
+    wait: 600,
+  });
+  console.log(r.text);
+  if (/FAILED/.test(r.text)) process.exit(1);
 }
 
 async function sessionsCommand(args: string[]): Promise<void> {
@@ -292,6 +389,23 @@ async function doctor(): Promise<void> {
       if (def.prompt) line(existsSync(resolve(root, def.prompt)), `prompt of ${def.name}: ${def.prompt}`);
     }
     if (config.handbook) line(existsSync(resolve(root, config.handbook)), `handbook: ${config.handbook}`);
+    if (config.environments.size) {
+      line(!!Bun.which("bash"), "bash for environment commands");
+      for (const env of config.environments.values()) {
+        const copies = envCopies(config).filter((c) => c.env === env).map((c) => c.name);
+        console.log(`· environment ${env.id}: ${copies.join(", ")}; services ${env.serviceOrder.join(", ")}${env.tasks.size ? `; tasks ${[...env.tasks.keys()].join(", ")}` : ""}`);
+      }
+    }
+    if ([...config.roles.values()].some((r) => r.worktree)) {
+      const git = spawnSync("git", ["-C", root, "worktree", "list"], { encoding: "utf8" });
+      line(git.status === 0, git.status === 0 ? "git worktrees available" : "worktrees need git");
+      if (git.status === 0) {
+        for (const w of listWorktrees(config, root)) {
+          const state = !w.exists ? "not created (created on first start)" : w.prepared ? "prepared" : "setup pending (runs on next start)";
+          console.log(`· worktree ${w.label}: ${w.path} ${state}`);
+        }
+      }
+    }
     const state = stateDir(root, config.stateDir);
     const ignored = spawnSync("git", ["check-ignore", "-q", resolve(state, "hub.pid")], { cwd: root }).status === 0;
     const inGit = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: root }).status === 0;
@@ -412,6 +526,10 @@ async function main(): Promise<void> {
       return lockCommand(args);
     case "locks":
       return locksCommand();
+    case "env":
+      return envCommand(args);
+    case "worktree":
+      return worktreeCommand(args);
     case undefined:
     case "help":
     case "--help":

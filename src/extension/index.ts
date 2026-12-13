@@ -6,6 +6,8 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import pkg from "../../package.json" with { type: "json" };
 import { HubClient, HubError, isConnectionError } from "../client/hub-client.ts";
 import { findTeamRoot } from "../shared/paths.ts";
+import { envDetail, envLine } from "../env/format.ts";
+import type { EnvActionResponse, EnvView } from "../env/types.ts";
 import type { Delivery, Health, PolicyCheckResponse, RegisterResponse, SendResponse, WhoResponse } from "../shared/protocol.ts";
 import { checkToolCall } from "./guard.ts";
 import { applyTitle, titleOnInput } from "./title.ts";
@@ -42,6 +44,8 @@ interface Bound {
 interface SessionState {
   sessionId: string;
   root: string;
+  /** The session's working directory (a worktree role's worktree). */
+  cwd: string;
   client: HubClient;
   bound?: Bound;
   abort?: AbortController;
@@ -223,6 +227,61 @@ export default function ompTeam(pi: ExtensionAPI): void {
       parameters: z.object({}),
       run: (client: HubClient) => client.get<WhoResponse>("/who").then(whoText),
     },
+    {
+      name: "team_env",
+      label: "Team: environments",
+      description:
+        "State of the team's environments: per copy its services, url, which checkout and commit it serves, hold and queue. With `env`: that copy in detail (tasks, recent operations, what you may do).",
+      approval: "read" as const,
+      parameters: z.object({ env: z.string().optional().describe("Copy (`dev`, `game@implementer-2`) or environment id") }),
+      run: async (client: HubClient, key: string, p: Record<string, unknown>) => {
+        const r = await client.get<{ environments: EnvView[] }>(`/env?key=${encodeURIComponent(key)}`);
+        if (!r.environments.length) return "no environments configured";
+        const want = typeof p.env === "string" ? p.env : undefined;
+        if (!want) return r.environments.map(envLine).join("\n");
+        const view = r.environments.find((v) => v.copy === want) ?? r.environments.find((v) => v.env === want);
+        if (!view) return `no environment copy ${want} (copies: ${r.environments.map((v) => v.copy).join(", ")})`;
+        return envDetail(view);
+      },
+    },
+    {
+      name: "team_env_logs",
+      label: "Team: environment logs",
+      description: "The last lines of a copy's service log (default: its first service) or of its last task run.",
+      approval: "read" as const,
+      parameters: z.object({
+        env: z.string().describe("Copy name, e.g. `dev`"),
+        service: z.string().optional(),
+        task: z.string().optional(),
+        lines: z.number().int().min(1).max(2000).optional().describe("Default 200"),
+      }),
+      run: async (client: HubClient, _key: string, p: Record<string, unknown>) => {
+        const q = new URLSearchParams({ copy: String(p.env) });
+        if (typeof p.service === "string") q.set("service", p.service);
+        if (typeof p.task === "string") q.set("task", p.task);
+        if (typeof p.lines === "number") q.set("lines", String(p.lines));
+        const r = await client.get<{ file: string; text: string }>(`/env/logs?${q}`);
+        return `${r.file}\n${r.text || "(empty)"}`;
+      },
+    },
+    {
+      name: "team_env_action",
+      label: "Team: act on an environment",
+      description:
+        "Start/stop/restart services or run a task of a team environment, or hold/release it. Returns at once; the outcome arrives as an `[env]` message (wait N seconds, max 600, to get it inline). `from` = the checkout to serve (`main` or a worktree slot like `implementer#2`); default: your own checkout. While someone else holds the copy, your change queues until they release it.",
+      approval: "write" as const,
+      parameters: z.object({
+        env: z.string().optional().describe("Copy or environment id; may be omitted when only one exists"),
+        action: z.enum(["start", "stop", "restart", "run", "hold", "release"]),
+        service: z.string().optional().describe("One service (start/stop/restart); default: all"),
+        task: z.string().optional().describe("Task to run (action run)"),
+        from: z.string().optional().describe("Checkout to serve: `main` or a worktree slot; default: yours"),
+        reason: z.string().optional().describe("Why (hold: required; shown to others)"),
+        wait: z.number().min(0).max(600).optional().describe("Seconds to wait for the result inline"),
+      }),
+      run: (client: HubClient, key: string, p: Record<string, unknown>) =>
+        client.post<EnvActionResponse>("/env/action", { key, ...p }).then((r) => r.text),
+    },
   ];
 
   for (const tool of tools) {
@@ -270,6 +329,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       pid: process.pid,
       role,
       preferredInstance,
+      cwd: state.cwd,
     });
     state.bound = { role, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
     const stored = storedRole(ctx);
@@ -344,6 +404,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       pid: process.pid,
       role: bound.role,
       preferredInstance: bound.instance,
+      cwd: state.cwd,
     });
     state.bound = { ...bound, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
   }
@@ -371,7 +432,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       return;
     }
     const sessionId = ctx.sessionManager.getSessionId();
-    const state: SessionState = { sessionId, root, client: new HubClient(root), notices: new Set(), lastHealth: 0 };
+    const state: SessionState = { sessionId, root, cwd: ctx.cwd, client: new HubClient(root), notices: new Set(), lastHealth: 0 };
     states.set(sessionId, state);
     const flag = pi.getFlag("team-role");
     const stored = storedRole(ctx);
@@ -550,7 +611,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
     const root = findTeamRoot(ctx.cwd);
     if (!root) return;
     const sessionId = ctx.sessionManager.getSessionId();
-    const state: SessionState = states.get(sessionId) ?? { sessionId, root, client: new HubClient(root), notices: new Set(), lastHealth: 0 };
+    const state: SessionState = states.get(sessionId) ?? { sessionId, root, cwd: ctx.cwd, client: new HubClient(root), notices: new Set(), lastHealth: 0 };
     states.set(sessionId, state);
     await pi.setActiveTools([...new Set([...pi.getActiveTools(), ...teamTools])]);
     const role = await pickRole(state, ctx);
