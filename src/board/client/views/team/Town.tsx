@@ -18,15 +18,17 @@ export function Town({ data, onOpen }: { data: BoardData; onOpen: (label: string
   const crew = data.crew;
   const open = useRef(onOpen);
   open.current = onOpen;
-  const small = crew.length <= 8;
+  // One desk per slot (small 8, medium 16, large 24). The size is chosen here, not with agent-town's `autoSize`: that
+  // resizes on every addAgent, and a resize re-adds every agent one by one, so a crew past 6 recurses until the stack
+  // overflows.
+  const size = crew.length <= 8 ? "small" : crew.length <= 16 ? "medium" : "large";
 
   useEffect(() => {
     if (!box.current) return;
     const t = new AgentTown({
       container: box.current,
       environment: "office",
-      officeSize: small ? "small" : "medium",
-      autoSize: true,
+      officeSize: size,
       onAgentClick: (id) => open.current(id),
     });
     town.current = t;
@@ -34,7 +36,7 @@ export function Town({ data, onOpen }: { data: BoardData; onOpen: (label: string
       t.destroy();
       town.current = null;
     };
-  }, [small]);
+  }, [size]);
 
   useEffect(() => {
     const t = town.current;
@@ -47,7 +49,7 @@ export function Town({ data, onOpen }: { data: BoardData; onOpen: (label: string
       if (!have.has(slot.label)) t.addAgent({ id: slot.label, name: slot.label, role: data.roles.find((r) => r.name === slot.role)?.tag });
       t.updateAgent(slot.label, st);
     }
-  }, [data, crew, small]);
+  }, [data, crew, size]);
 
   return <div ref={box} className="h-full min-h-[480px] w-full overflow-hidden" />;
 }
