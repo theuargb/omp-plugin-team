@@ -41,7 +41,7 @@ Task:
 | `description` | |
 | `command` | shell command |
 | `dependsOn` | task names, run first; the first failure stops the run |
-| `services` | `"keep"` (default) \| `"stop"` (stop all services first) \| `"restart"` (stop first, start the same services again after success) |
+| `services` | `"keep"` (default) \| `"stop"` (stop all services first) \| `"restart"` (stop first, start the same services again after success) \| `"start"` (start the services from the requester's checkout first, switching the copy when it serves another; running the task then needs `start` access too) |
 | `lock` | resource held while the command runs |
 | `timeout` | `"<n>s\|m\|h"`, default `"1h"` |
 
@@ -185,14 +185,16 @@ Magento through warden (detached daemon, liveness by `check`):
         "stack": {
           "start": "warden env up",
           "detached": true,
-          "check": "warden env ps --status running -q | grep -q .",
+          "check": "test -n \"$(warden env ps --status running -q php-fpm)\"",
           "ready": "curl -sk -o /dev/null --max-time 5 https://app.shop.test",
           "stop": "warden env down"
         }
       },
       "tasks": {
-        "setup-upgrade": { "description": "bin/magento setup:upgrade", "command": "warden env exec -T php-fpm bin/magento setup:upgrade", "timeout": "30m" },
-        "reindex": { "description": "bin/magento indexer:reindex", "command": "warden env exec -T php-fpm bin/magento indexer:reindex", "timeout": "1h" }
+        "setup-upgrade": { "description": "bin/magento setup:upgrade", "command": "warden env exec -T php-fpm bin/magento setup:upgrade",
+                           "services": "start", "timeout": "30m" },
+        "reindex": { "description": "bin/magento indexer:reindex", "command": "warden env exec -T php-fpm bin/magento indexer:reindex",
+                     "services": "start", "timeout": "1h" }
       },
       "access": { "stop": ["qa"], "run": ["qa", "implementer"] }
     }

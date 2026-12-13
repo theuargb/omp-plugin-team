@@ -60,6 +60,15 @@ describe("config", () => {
     expect(() => parseConfig(withSchedule('{ "role": "owner", "cron": "0 1 * * *", "prompt": "p" }'))).toThrow(/schedules\.x\.role/);
   });
 
+  test("a role's model and effort are checked and compiled", () => {
+    const base = readFileSync(STARTER, "utf8");
+    const qa = (extra: string) => base.replace('"tag": "QA",', `"tag": "QA", ${extra}`);
+    const def = parseConfig(qa('"model": "anthropic/claude-x", "effort": "high",')).roles.get("qa")!;
+    expect(def).toMatchObject({ model: "anthropic/claude-x", effort: "high" });
+    expect(() => parseConfig(qa('"model": "opus",'))).toThrow(/<provider>\/<id>/);
+    expect(() => parseConfig(qa('"effort": "huge",'))).toThrow(ConfigError);
+  });
+
   test("owner is reserved", () => {
     const text = readFileSync(STARTER, "utf8").replace('"director": { "tag"', '"owner": { "tag"');
     expect(() => parseConfig(text)).toThrow(/"owner" is reserved/);

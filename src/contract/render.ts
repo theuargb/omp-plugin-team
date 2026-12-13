@@ -41,7 +41,9 @@ function envBullet(env: EnvDef, role: string, hasWorktree: boolean): string {
       return `${name}${deps.length ? ` (needs ${deps.join(", ")})` : ""}`;
     })
     .join(", ");
-  const tasks = [...env.tasks.values()].map((t) => `${t.name}${t.description ? ` — ${t.description}` : ""}`).join("; ");
+  const tasks = [...env.tasks.values()]
+    .map((t) => `${t.name}${t.description ? ` — ${t.description}` : ""}${t.services === "start" ? " (serves your checkout first)" : ""}`)
+    .join("; ");
   const may = envMay(env, role);
   return `- **${env.id}** (${copies})${env.description ? `: ${env.description}` : ""}${env.url ? `; url ${env.url}` : ""}. Services: ${services}.${tasks ? ` Tasks: ${tasks}.` : ""} You may: ${may.length ? may.join(", ") : "status and logs only"}.`;
 }

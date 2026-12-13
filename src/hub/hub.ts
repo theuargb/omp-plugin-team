@@ -2,11 +2,12 @@
 // the wake router. Every card change goes through the workflow engine with the actor taken from the session key.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConfigError, loadConfig, OWNER } from "../config/load.ts";
+import { applyEdits, findNodeAtLocation, modify, parseTree } from "jsonc-parser";
+import { ConfigError, loadConfig, OWNER, parseConfig } from "../config/load.ts";
 import type { CompiledConfig, ScheduleDef } from "../config/schema.ts";
 import { labelOf, renderContract, titlePrefix } from "../contract/render.ts";
 import { Environments } from "../env/manager.ts";
@@ -19,17 +20,19 @@ import { type LockState, readLocks, specsFor } from "../locks/locks.ts";
 import { decide, isLockWrapped, lockCommand } from "../policy/policy.ts";
 import { Scheduler, type ScheduleView } from "../schedule/scheduler.ts";
 import type {
-  Delivery,
   Health,
   LaunchPlan,
   PolicyCheckRequest,
   PolicyCheckResponse,
+  PollResponse,
   RegisterRequest,
   RegisterResponse,
+  RoleModel,
   RosterView,
   SendResponse,
   WhoResponse,
 } from "../shared/protocol.ts";
+import { roleModelKey } from "../shared/protocol.ts";
 import { createFsTracker } from "../tracker/fs.ts";
 import { type Tracker, TrackerError } from "../tracker/types.ts";
 import { buildActivity, type ActivityItem } from "../shared/activity.ts";
@@ -49,7 +52,7 @@ import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
 import { Inbox, type InboxItem } from "./inbox.ts";
 import { type Notice, Notifier } from "./notify.ts";
-import { leaseHeld, ompPath } from "./omp.ts";
+import { leaseHeld, listModels, type ModelOption, ompPath } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, readRuns } from "./reports.ts";
 import { Roster } from "./roster.ts";
@@ -78,7 +81,7 @@ export interface BoardData {
   configError?: string;
   columns: { id: string; label: string }[];
   statuses: string[];
-  roles: { name: string; tag: string; emoji: string; maxInstances: number }[];
+  roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null }[];
   /** Card id prefix → owning role. */
   prefixes: Record<string, string>;
   verbs: string[];
@@ -152,6 +155,7 @@ export class Hub {
   /** State key of each card as the hub last wrote it; a different key seen by the router is an external change. */
   private lastWrite = new Map<string, string>();
   private lastLocks = "";
+  private modelCache?: { at: number; models: ModelOption[] };
 
   constructor(
     readonly root: string,
@@ -278,8 +282,14 @@ export class Hub {
     this.configMtime = mtime;
     try {
       const config = loadConfig(this.root);
+      const prev = this.config;
       this.config = config;
       this.configError = undefined;
+      // Live sessions of a role whose model or effort changed end their long poll and pick it up now.
+      if (prev) {
+        const key = (c: CompiledConfig, role: string) => roleModelKey(modelOf(c, role));
+        for (const s of this.sessions.all()) if (key(prev, s.role) !== key(config, s.role)) this.sessions.wake(s);
+      }
       // The tracker validates against the config's statuses and prefixes: rebuild it on every change.
       this.trackerOrUndefined = createFsTracker(this.root, config);
       this.dirty = true;
@@ -389,7 +399,51 @@ export class Hub {
       label: labelOf(config, session.role, session.instance),
       titlePrefix: titlePrefix(config, session.role, session.instance),
       trackerDir: config.trackerDir,
+      model: this.roleModel(session.role),
     };
+  }
+
+  /** The role's configured model and effort (null = unset). */
+  roleModel(role: string): RoleModel {
+    return modelOf(this.requireConfig(), role);
+  }
+
+  /** Writes `roles.<role>.model` / `.effort` into team.jsonc (comments kept; null removes the key) and reloads. */
+  setRoleModel(role: string, model: string | null, effort: string | null): RoleModel {
+    if (!this.requireConfig().roles.has(role)) throw new HttpError(404, `team: unknown role ${role}`);
+    const file = configPath(this.root);
+    let text = readFileSync(file, "utf8");
+    text = setRoleKey(text, role, "model", model ?? undefined);
+    text = setRoleKey(text, role, "effort", effort ?? undefined);
+    try {
+      parseConfig(text, file);
+    } catch (error) {
+      if (error instanceof ConfigError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    writeFileSync(file, text);
+    this.configMtime = -1;
+    this.reloadConfig();
+    return this.roleModel(role);
+  }
+
+  /** Chat models omp offers, cached 10 minutes. */
+  async models(refresh: boolean): Promise<ModelOption[]> {
+    if (!refresh && this.modelCache && Date.now() - this.modelCache.at < 10 * 60_000) return this.modelCache.models;
+    const omp = ompPath();
+    if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    const models = await listModels(omp, this.root);
+    this.modelCache = { at: Date.now(), models };
+    return models;
+  }
+
+  /** What a live session reports it runs on. */
+  setSessionModel(key: string, model: string | undefined, effort: string | undefined): void {
+    const session = this.sessions.get(key);
+    if (session.model === model && session.effort === effort) return;
+    session.model = model;
+    session.effort = effort;
+    this.changed();
   }
 
   /** Which instance and omp session a launch of `role` opens: the roster's session for the slot, or a fresh id. */
@@ -494,16 +548,19 @@ export class Hub {
     this.changed();
   }
 
-  async poll(key: string, timeoutMs: number, signal?: AbortSignal): Promise<Delivery[]> {
+  /** Long poll; `seenModel` (a roleModelKey) ends it early once the role's model setting differs. */
+  async poll(key: string, timeoutMs: number, signal?: AbortSignal, seenModel?: string): Promise<PollResponse> {
     const session = this.sessions.get(key);
     session.polls++;
     const deadline = Date.now() + Math.max(0, Math.min(timeoutMs, 60_000));
+    const answer = (deliveries: PollResponse["deliveries"]): PollResponse => ({ deliveries, model: this.roleModel(session.role) });
     try {
       for (;;) {
         const items = this.inbox.take(session);
-        if (items.length) return items.map((i) => ({ id: i.id, kind: i.kind, content: i.content }));
+        if (items.length) return answer(items.map((i) => ({ id: i.id, kind: i.kind, content: i.content })));
+        if (seenModel !== undefined && seenModel !== roleModelKey(this.roleModel(session.role))) return answer([]);
         const left = deadline - Date.now();
-        if (left <= 0 || signal?.aborted || !this.sessions.all().includes(session)) return [];
+        if (left <= 0 || signal?.aborted || !this.sessions.all().includes(session)) return answer([]);
         const { promise, resolve } = Promise.withResolvers<void>();
         const done = () => {
           clearTimeout(timer);
@@ -563,6 +620,8 @@ export class Hub {
         busy: s.busy,
         busySince: s.busy && s.busySince !== undefined ? new Date(s.busySince).toISOString() : undefined,
         pending: this.inbox.forSession(s).length,
+        model: s.model,
+        effort: s.effort,
       }));
     const live = new Set(sessions.map((s) => s.role));
     const idleRoles = [...config.roles.keys()].filter((r) => !live.has(r)).map((role) => ({ role, pending: this.inbox.pendingForRole(role) }));
@@ -744,7 +803,14 @@ export class Hub {
       configError: this.configError,
       columns: config.columns.map((c) => ({ id: c.id, label: c.label })),
       statuses: config.statuses,
-      roles: [...config.roles.values()].map((r) => ({ name: r.name, tag: r.tag, emoji: r.emoji, maxInstances: r.maxInstances })),
+      roles: [...config.roles.values()].map((r) => ({
+        name: r.name,
+        tag: r.tag,
+        emoji: r.emoji,
+        maxInstances: r.maxInstances,
+        model: r.model ?? null,
+        effort: r.effort ?? null,
+      })),
       prefixes: Object.fromEntries(config.roleOfPrefix),
       verbs: Object.keys(config.raw.verbs ?? {}),
       cards: placed,
@@ -890,6 +956,24 @@ export class Hub {
   nextOf(card: Card): string | null {
     return nextOwner(this.requireConfig(), card)?.role ?? null;
   }
+}
+
+/**
+ * Sets (or with undefined removes) `roles.<role>.<key>` in JSONC text, keeping comments and the role object's layout:
+ * a one-line role stays on one line, a multi-line one gets the new key on its own line.
+ */
+function setRoleKey(text: string, role: string, key: string, value: string | undefined): string {
+  const node = findNodeAtLocation(parseTree(text)!, ["roles", role])!;
+  const raw = text.slice(node.offset, node.offset + node.length);
+  const indent = /\n([ \t]*)"/.exec(raw)?.[1];
+  const sep = indent === undefined ? ", " : `,\n${indent}`;
+  const edits = modify(text, ["roles", role, key], value, {}).map((e) => ({ ...e, content: e.content.replace(/^,/, sep) }));
+  return applyEdits(text, edits);
+}
+
+function modelOf(config: CompiledConfig, role: string): RoleModel {
+  const def = config.roles.get(role);
+  return { model: def?.model ?? null, effort: def?.effort ?? null };
 }
 
 /** Maps engine/tracker errors to HTTP statuses. */

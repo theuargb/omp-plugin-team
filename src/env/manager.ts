@@ -321,6 +321,12 @@ export class Environments {
     } else if (input.task !== undefined) {
       throw new HttpError(400, `team: ${action} takes a service, not a task`);
     }
+    if (action === "run" && cd.env.tasks.get(input.task!)!.services === "start" && !this.may(actor, cd, "start")) {
+      throw new HttpError(
+        403,
+        `team: ${actor.label} may not run ${input.task}: it starts ${cd.name}'s services, and start is allowed for ${this.allowedRoles(cd, "start")}`,
+      );
+    }
     const own = cd.env.copies === "per-worktree" ? (cd.owner?.label ?? "main") : undefined;
     const from = input.from ?? own ?? actor.checkout;
     if (own !== undefined && from !== own) throw new HttpError(400, `team: ${cd.name} serves its own checkout`);
@@ -540,10 +546,11 @@ export class Environments {
     };
     visit(task.name);
     let remembered: string[] = [];
-    if (task.services !== "keep") {
+    if (task.services === "stop" || task.services === "restart") {
       remembered = env.serviceOrder.filter((n) => ["running", "starting"].includes(this.svc(cd.name, n).phase));
       for (const n of [...env.serviceOrder].reverse()) await this.stopService(cd, n);
     }
+    if (task.services === "start") await this.startAll(cd, op, source, env.serviceOrder);
     const config = this.deps.config()!;
     for (const name of order) {
       const t = env.tasks.get(name)!;

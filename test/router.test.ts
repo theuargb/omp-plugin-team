@@ -65,7 +65,7 @@ describe("router", () => {
     await hub.moveCard({ role: "owner", instance: 0 }, { id: "T-0001", to: "handed-off", note: "owner" });
     expect(hub.inbox.all()).toHaveLength(1);
     const review = register(hub, "review");
-    const got = await hub.poll(review.key, 10);
+    const got = (await hub.poll(review.key, 10)).deliveries;
     expect(got).toHaveLength(1);
     expect(got[0]!.kind).toBe("wake");
   });

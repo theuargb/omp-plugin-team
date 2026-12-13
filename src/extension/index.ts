@@ -8,7 +8,17 @@ import { HubClient, HubError, isConnectionError } from "../client/hub-client.ts"
 import { findTeamRoot } from "../shared/paths.ts";
 import { envDetail, envLine } from "../env/format.ts";
 import type { EnvActionResponse, EnvView } from "../env/types.ts";
-import type { Delivery, Health, PolicyCheckResponse, RegisterResponse, SendResponse, WhoResponse } from "../shared/protocol.ts";
+import {
+  type Delivery,
+  type Health,
+  type PolicyCheckResponse,
+  type PollResponse,
+  type RegisterResponse,
+  type RoleModel,
+  roleModelKey,
+  type SendResponse,
+  type WhoResponse,
+} from "../shared/protocol.ts";
 import { checkToolCall } from "./guard.ts";
 import { applyTitle, titleOnInput } from "./title.ts";
 
@@ -51,6 +61,8 @@ interface SessionState {
   abort?: AbortController;
   notices: Set<string>;
   lastHealth: number;
+  /** roleModelKey of the role model setting last applied to this session. */
+  appliedModel?: string;
 }
 
 /** Per omp session (module state is shared with subagent sessions of the same process). */
@@ -335,7 +347,35 @@ export default function ompTeam(pi: ExtensionAPI): void {
     const stored = storedRole(ctx);
     if (stored?.role !== role || stored.instance !== r.instance) pi.appendEntry(ROLE_ENTRY, { role, instance: r.instance });
     await applyTitle(pi, r.titlePrefix, role);
+    await applyModel(state, ctx, r.model);
     startPolling(state, ctx);
+  }
+
+  /** What the session runs on now, for the hub's who/board. */
+  function activeModel(ctx: ExtensionContext): { model?: string; effort?: string } {
+    return { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, effort: pi.getThinkingLevel() };
+  }
+
+  /** Switches the session to the role's configured model and effort when that setting changed; never throws. */
+  async function applyModel(state: SessionState, ctx: ExtensionContext, m: RoleModel): Promise<void> {
+    const key = roleModelKey(m);
+    if (state.appliedModel === key) return;
+    state.appliedModel = key;
+    const role = state.bound?.role ?? "?";
+    try {
+      if (m.model) {
+        const slash = m.model.indexOf("/");
+        const found = ctx.modelRegistry.find(m.model.slice(0, slash), m.model.slice(slash + 1));
+        if (!found) ctx.ui.notify(`team: model ${m.model} (roles.${role}.model) is not in this omp's model list`, "warning");
+        else if (!(await pi.setModel(found))) ctx.ui.notify(`team: no API key for ${m.model}`, "warning");
+      }
+      // After the model: a model switch can reset the thinking level.
+      if (m.effort) pi.setThinkingLevel(m.effort as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
+      const bound = state.bound;
+      if (bound) await state.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, activeModel(ctx));
+    } catch (error) {
+      ctx.ui.notify(`team: could not apply ${role}'s model setting: ${errorText(error)}`, "warning");
+    }
   }
 
   function startPolling(state: SessionState, ctx: ExtensionContext): void {
@@ -374,20 +414,21 @@ export default function ompTeam(pi: ExtensionAPI): void {
       try {
         const bound = state.bound;
         if (!bound) return;
-        const r = await state.client.get<{ deliveries: Delivery[] }>(
-          `/sessions/${encodeURIComponent(bound.key)}/poll?timeout=${POLL_TIMEOUT_MS}`,
+        const r = await state.client.get<PollResponse>(
+          `/sessions/${encodeURIComponent(bound.key)}/poll?timeout=${POLL_TIMEOUT_MS}&model=${encodeURIComponent(state.appliedModel ?? "")}`,
           signal,
         );
         if (signal.aborted) return;
         for (const d of r.deliveries) deliver(d);
         if (r.deliveries.length) await state.client.post(`/sessions/${encodeURIComponent(bound.key)}/ack`, { ids: r.deliveries.map((d) => d.id) });
+        await applyModel(state, ctx, r.model);
         await checkHealth(state, ctx);
       } catch (error) {
         if (signal.aborted) return;
         try {
           const bound = state.bound;
           if (bound && ((error instanceof HubError && error.status === 404) || isConnectionError(error))) {
-            await rebind(state, bound);
+            await rebind(state, bound, ctx);
           } else await Bun.sleep(RETRY_MS);
         } catch {
           await Bun.sleep(RETRY_MS);
@@ -397,7 +438,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
   }
 
   /** The hub restarted or forgot us: start it if needed and take the same instance back. */
-  async function rebind(state: SessionState, bound: Bound): Promise<void> {
+  async function rebind(state: SessionState, bound: Bound, ctx: ExtensionContext): Promise<void> {
     await state.client.ensureHub();
     const r = await state.client.post<RegisterResponse>("/sessions/register", {
       sessionId: state.sessionId,
@@ -407,6 +448,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       cwd: state.cwd,
     });
     state.bound = { ...bound, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
+    await applyModel(state, ctx, r.model);
   }
 
   async function unbind(state: SessionState): Promise<void> {
@@ -456,7 +498,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
     const bound = stateOf(ctx)?.bound;
     if (ctx.agent.kind === "sub" || !bound) return;
     stateOf(ctx)
-      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: true })
+      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: true, ...activeModel(ctx) })
       .catch(() => {});
   });
 
@@ -464,7 +506,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
     const bound = stateOf(ctx)?.bound;
     if (ctx.agent.kind === "sub" || !bound) return;
     stateOf(ctx)
-      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: false })
+      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: false, ...activeModel(ctx) })
       .catch(() => {});
   });
 
@@ -491,13 +533,13 @@ export default function ompTeam(pi: ExtensionAPI): void {
   });
 
   /** Asks the hub about one bash command; starts or re-binds once when the hub is gone. */
-  async function policyCheck(state: SessionState, command: string, sub: boolean): Promise<PolicyCheckResponse> {
+  async function policyCheck(state: SessionState, ctx: ExtensionContext, command: string, sub: boolean): Promise<PolicyCheckResponse> {
     const ask = () =>
       state.client.post<PolicyCheckResponse>("/policy/check", { key: state.bound?.key, command, sub }, AbortSignal.timeout(POLICY_TIMEOUT_MS));
     try {
       return await ask();
     } catch (error) {
-      if (error instanceof HubError && error.status === 404 && state.bound) await rebind(state, state.bound);
+      if (error instanceof HubError && error.status === 404 && state.bound) await rebind(state, state.bound, ctx);
       else if (isConnectionError(error)) await state.client.ensureHub();
       else throw error;
       return ask();
@@ -518,7 +560,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
     }
     if (event.toolName !== "bash" || typeof input.command !== "string") return;
     try {
-      const r = await policyCheck(state, input.command, ctx.agent.kind === "sub");
+      const r = await policyCheck(state, ctx, input.command, ctx.agent.kind === "sub");
       if (r.action === "block") return { block: true, reason: r.reason };
       if (r.action === "rewrite") return { input: { ...input, command: r.command } };
     } catch (error) {

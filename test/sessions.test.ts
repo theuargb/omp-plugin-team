@@ -3,14 +3,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
-import { socketPath } from "../src/shared/paths.ts";
-import type { Delivery, LaunchPlan, RegisterResponse, RosterView } from "../src/shared/protocol.ts";
+import { hubFiles, socketPath } from "../src/shared/paths.ts";
+import type { Delivery, LaunchPlan, PollResponse, RegisterResponse, RosterView, WhoResponse } from "../src/shared/protocol.ts";
 import { card, fixtureRoot } from "./helpers.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 const U = "0193a000-0000-7000-8000-000000000001";
 const FAKE_OMP = `#!/usr/bin/env bash
 root="$(dirname "$0")"
+if [ "$1" = models ]; then
+  echo '{"models":[{"provider":"p","kind":"chat","id":"m1","selector":"p/m1","name":"M1","reasoning":true,"thinking":["low","high"]},{"provider":"p","kind":"image","id":"i","selector":"p/i","name":"I","reasoning":false,"thinking":null}]}'
+  exit 0
+fi
 if [ "$1" = session ] && [ "$2" = lease ]; then
   ids=$(sed 's/.*/"&"/' "$root/held.txt" 2>/dev/null | paste -sd, -)
   echo "{\\"held\\":[$ids],\\"unknown\\":[]}"
@@ -133,6 +137,48 @@ describe("role sessions, schedules, notifications", () => {
     expect(run).toMatchObject({ outcome: "delivered", detail: "delivered to qa" });
     const polled = await client.get<{ deliveries: Delivery[] }>(`/sessions/${qa.key}/poll?timeout=2000`);
     expect(polled.deliveries).toContainEqual(expect.objectContaining({ kind: "wake", content: expect.stringContaining("[schedule nightly] go") }));
+  });
+
+  test("role model: the board sets it, team.jsonc keeps its comments, a live poll returns it", async () => {
+    const base = readFileSync(hubFiles(join(root, ".team")).board, "utf8").trim().replace(/\/?$/, "/");
+    const board = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}api/${path}`, {
+        method,
+        headers: { origin: base.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+    const file = join(root, ".agents", "team.jsonc");
+    const original = readFileSync(file, "utf8");
+    const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: "0193a000-0000-7000-8000-000000000003", pid: process.pid, role: "insights" });
+    expect(qa.model).toEqual({ model: null, effort: null });
+    const started = Date.now();
+    const pending = client.get<PollResponse>(`/sessions/${qa.key}/poll?timeout=10000&model=${encodeURIComponent("|")}`);
+    await Bun.sleep(200);
+    expect((await board("POST", "roles/insights/model", { model: "p/m1", effort: "high" })).status).toBe(200);
+    const polled = await pending;
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(polled.model).toEqual({ model: "p/m1", effort: "high" });
+    // Only the role's own line changes, and it stays one line.
+    const changed = readFileSync(file, "utf8").split("\n").filter((l, i) => l !== original.split("\n")[i]);
+    expect(changed).toEqual([expect.stringMatching(/^ {4}"insights": \{ .*"description": "[^"]*", "model": "p\/m1", "effort": "high" \},$/)]);
+
+    const models = await board("GET", "models");
+    expect(models.json.models).toEqual([{ selector: "p/m1", name: "M1", provider: "p", efforts: ["off", "low", "high"] }]);
+    expect((await board("POST", "roles/insights/model", { model: "bad" })).status).toBe(400);
+    expect((await board("POST", "roles/insights/model", { model: null, effort: null })).status).toBe(200);
+    expect(readFileSync(file, "utf8")).toBe(original);
+    await client.post(`/sessions/${qa.key}/unregister`, {});
+  });
+
+  test("a session's model report shows in who and leaves busy alone", async () => {
+    const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: "0193a000-0000-7000-8000-000000000004", pid: process.pid, role: "deploy" });
+    await client.post(`/sessions/${qa.key}/state`, { busy: true });
+    await client.post(`/sessions/${qa.key}/state`, { model: "p/m1", effort: "high" });
+    const who = await client.get<WhoResponse>("/who");
+    expect(who.sessions.find((s) => s.role === "deploy")).toMatchObject({ busy: true, model: "p/m1", effort: "high" });
+    await client.post(`/sessions/${qa.key}/unregister`, {});
   });
 
   test("a comment to the owner notifies", async () => {

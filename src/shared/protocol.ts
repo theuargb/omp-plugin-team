@@ -2,6 +2,18 @@
 
 export type DeliveryKind = "message" | "wake" | "queue" | "ping";
 
+/** Thinking levels a role's `effort` may name (omp `--thinking`, minus `auto`/`inherit`). */
+export const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/** A role's configured model and effort; null = unset (the session keeps its own). */
+export interface RoleModel {
+  model: string | null;
+  effort: Effort | null;
+}
+
+export const roleModelKey = (m: RoleModel): string => `${m.model ?? ""}|${m.effort ?? ""}`;
+
 export interface Delivery {
   id: string;
   kind: DeliveryKind;
@@ -23,6 +35,13 @@ export interface RegisterResponse {
   label: string;
   titlePrefix: string;
   trackerDir: string;
+  model: RoleModel;
+}
+
+/** A long poll's answer: deliveries, plus the role's model setting (it ends early when that changed). */
+export interface PollResponse {
+  deliveries: Delivery[];
+  model: RoleModel;
 }
 
 export interface Health {
@@ -43,6 +62,9 @@ export interface WhoEntry {
   /** ISO time the current turn started (busy only). */
   busySince?: string;
   pending: number;
+  /** The model (`provider/id`) and thinking level the session last reported. */
+  model?: string;
+  effort?: string;
 }
 
 export interface WhoResponse {

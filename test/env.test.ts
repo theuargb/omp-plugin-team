@@ -203,6 +203,30 @@ describe("environments", () => {
     expect(after.pid).not.toBe(pid1);
   });
 
+  test("a start task serves the requester's checkout first", async () => {
+    const e = make(
+      makeConfig({ dev: web({}, { tasks: { probe: { command: 'echo "$OMP_TEAM_CHECKOUT" > "$OMP_TEAM_MAIN/probe"', services: "start" } } }) }),
+    );
+    const s = e.request(OWNER, { env: "dev", action: "start" });
+    await e.wait(s.op!.id, 5000, "owner");
+    const pid1 = e.list()[0].services[0].pid;
+    expect(e.list()[0].source?.label).toBe("main");
+    const r = e.request(IMPL, { env: "dev", action: "run", task: "probe" });
+    expect((await e.wait(r.op!.id, 8000, "implementer")).text).toContain("DONE");
+    const after = e.list()[0];
+    expect(after.source?.label).toBe("implementer#1");
+    expect(after.services[0].phase).toBe("running");
+    expect(after.services[0].pid).not.toBe(pid1);
+    expect(readFileSync(join(main, "probe"), "utf8").trim()).toBe(wt);
+  });
+
+  test("a start task needs start access", () => {
+    const e = make(
+      makeConfig({ dev: web({}, { tasks: { probe: { command: "true", services: "start" } }, access: { start: ["qa"], run: ["qa", "implementer"] } }) }),
+    );
+    expect(() => e.request(IMPL, { env: "dev", action: "run", task: "probe" })).toThrow(/starts dev's services, and start is allowed for qa/);
+  });
+
   test("a second supervisor adopts running services and notices a killed one", async () => {
     const config = makeConfig({ dev: web() });
     const e = make(config);

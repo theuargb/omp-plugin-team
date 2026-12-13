@@ -16,6 +16,9 @@ export interface Session {
   /** A stuck notice was sent for the current turn. */
   stuckNotified: boolean;
   lastSeen: number;
+  /** Model (`provider/id`) and thinking level the session last reported. */
+  model?: string;
+  effort?: string;
   /** Open long polls. */
   polls: number;
   waiters: Set<() => void>;

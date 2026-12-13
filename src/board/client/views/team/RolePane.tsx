@@ -5,12 +5,12 @@ import { XIcon } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type BoardData, type CrewSlot, type SendResponse } from "@/api.ts";
+import { api, type BoardData, type CrewSlot, EFFORTS, type ModelOption, queryClient, type SendResponse } from "@/api.ts";
 import { PromptInput } from "@/components/ai/chat.tsx";
 import { Queue } from "@/components/ai/queue.tsx";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { act } from "@/notify.ts";
 import type { TeamSearch } from "@/search.ts";
@@ -96,6 +96,88 @@ function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
         <NewSessionButton data={data} slot={slot} size="sm" />
       </div>
       <p className="text-xs text-muted-foreground">Start opens a session in tmux session “{data.tmuxSession}”.</p>
+      <ModelSetting data={data} slot={slot} />
+    </div>
+  );
+}
+
+type ModelList = { models: ModelOption[] };
+
+function ModelSetting({ data, slot }: { data: BoardData; slot: CrewSlot }) {
+  const role = data.roles.find((r) => r.name === slot.role);
+  if (!role) return null;
+  return <ModelForm key={`${role.name}|${role.model}|${role.effort}`} data={data} slot={slot} saved={{ model: role.model ?? "", effort: role.effort ?? "" }} />;
+}
+
+function ModelForm({ data, slot, saved }: { data: BoardData; slot: CrewSlot; saved: { model: string; effort: string } }) {
+  const { live } = slotInfo(data, slot);
+  const q = useQuery({ queryKey: ["models"], queryFn: () => api<ModelList>("GET", "models"), staleTime: Infinity });
+  const [model, setModel] = useState(saved.model);
+  const [effort, setEffort] = useState(saved.effort);
+  const [saving, setSaving] = useState(false);
+  const models = q.data?.models ?? [];
+  const chosen = models.find((m) => m.selector === model);
+  const efforts: readonly string[] = model ? (chosen?.efforts ?? EFFORTS) : EFFORTS;
+  const providers = [...new Set(models.map((m) => m.provider))];
+  const refresh = () => act(async () => void queryClient.setQueryData(["models"], await api<ModelList>("GET", "models?refresh=1")));
+  const pickModel = (next: string) => {
+    setModel(next);
+    const supported = next ? (models.find((m) => m.selector === next)?.efforts ?? EFFORTS) : EFFORTS;
+    if (effort && !(supported as readonly string[]).includes(effort)) setEffort("");
+  };
+  const save = async () => {
+    setSaving(true);
+    await act(async () => {
+      await api("POST", `roles/${encodeURIComponent(slot.role)}/model`, { model: model || null, effort: effort || null });
+      return `${slot.role}: ${model || "default model"}, effort ${effort || "default"}`;
+    });
+    setSaving(false);
+  };
+  return (
+    <div className="flex flex-col gap-2 border-t pt-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-medium text-muted-foreground">Model & effort</h3>
+        <Button size="xs" variant="ghost" onClick={() => void refresh()}>
+          Refresh models
+        </Button>
+      </div>
+      {q.error && <p className="text-xs text-fail">{q.error.message}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <NativeSelect size="sm" aria-label="Model" value={model} onChange={(e) => pickModel(e.currentTarget.value)} disabled={q.isLoading}>
+          <NativeSelectOption value="">default (session keeps its own)</NativeSelectOption>
+          {model && !chosen && !q.isLoading && <NativeSelectOption value={model}>{model} (not in omp models)</NativeSelectOption>}
+          {providers.map((p) => (
+            <NativeSelectOptGroup key={p} label={p}>
+              {models
+                .filter((m) => m.provider === p)
+                .map((m) => (
+                  <NativeSelectOption key={m.selector} value={m.selector}>
+                    {m.name}
+                  </NativeSelectOption>
+                ))}
+            </NativeSelectOptGroup>
+          ))}
+        </NativeSelect>
+        <NativeSelect size="sm" aria-label="Effort" value={effort} onChange={(e) => setEffort(e.currentTarget.value)}>
+          <NativeSelectOption value="">default</NativeSelectOption>
+          {efforts.map((e) => (
+            <NativeSelectOption key={e} value={e}>
+              {e}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        <Button size="sm" disabled={saving || (model === saved.model && effort === saved.effort)} onClick={() => void save()}>
+          Save
+        </Button>
+      </div>
+      {live && (
+        <p className="text-xs">
+          Running: <span className="font-mono">{live.model ?? "?"}</span> · <span className="font-mono">{live.effort ?? "?"}</span>
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Applies to every {slot.role} instance: running sessions switch now, launches start on it.
+      </p>
     </div>
   );
 }

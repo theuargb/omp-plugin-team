@@ -1,5 +1,6 @@
 // The team.jsonc schema (zod) and the compiled, cross-checked config the hub works with.
 import { z } from "zod";
+import { EFFORTS, type Effort } from "../shared/protocol.ts";
 import type { Cron } from "../schedule/cron.ts";
 
 const roleName = z.string().regex(/^[a-z][a-z0-9-]*$/, "role names are lowercase: ^[a-z][a-z0-9-]*$");
@@ -50,8 +51,11 @@ const taskSchema = z
     description: z.string().optional(),
     command: z.string().min(1),
     dependsOn: z.array(envName).optional(),
-    /** What happens to the copy's running services: keep (default), stop before, or stop before and start after success. */
-    services: z.enum(["keep", "stop", "restart"]).optional(),
+    /**
+     * What happens to the copy's services: keep (default), stop before, stop before and start after success, or
+     * start = make the copy serve the requester's checkout first (switching it when it serves another), then keep them.
+     */
+    services: z.enum(["keep", "stop", "restart", "start"]).optional(),
     lock: z.string().optional(),
     /** Default "1h". */
     timeout: duration.optional(),
@@ -95,6 +99,10 @@ export const configSchema = z
           description: z.string().optional(),
           /** Each instance works in its own persistent git worktree (`worktrees`). */
           worktree: z.boolean().optional(),
+          /** Model every session of the role runs on (`provider/id` as `omp models` lists it). */
+          model: z.string().regex(/^[^\s/]+\/\S+$/, "model: <provider>/<id> as listed by omp models").optional(),
+          /** Thinking level every session of the role runs at. */
+          effort: z.enum(EFFORTS).optional(),
         })
         .strict(),
     ),
@@ -261,6 +269,8 @@ export interface RoleDef {
   maxInstances: number;
   description?: string;
   worktree: boolean;
+  model?: string;
+  effort?: Effort;
 }
 
 export interface ServiceDef {
@@ -281,7 +291,7 @@ export interface TaskDef {
   description?: string;
   command: string;
   dependsOn: string[];
-  services: "keep" | "stop" | "restart";
+  services: "keep" | "stop" | "restart" | "start";
   lock?: string;
   timeoutMs: number;
 }

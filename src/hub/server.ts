@@ -105,10 +105,16 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
     }
     const sessionKey = parts[1] ?? "";
     if (method === "POST" && parts[2] === "unregister") return json((hub.unregister(sessionKey), { ok: true }));
-    if (method === "POST" && parts[2] === "state") return json((hub.setBusy(sessionKey, (await body(req)).busy === true), { ok: true }));
+    if (method === "POST" && parts[2] === "state") {
+      const b = await body(req);
+      if (typeof b.busy === "boolean") hub.setBusy(sessionKey, b.busy);
+      if ("model" in b || "effort" in b) hub.setSessionModel(sessionKey, optStr(b.model), optStr(b.effort));
+      return json({ ok: true });
+    }
     if (method === "GET" && parts[2] === "poll") {
       const timeout = Number(url.searchParams.get("timeout") ?? 25_000);
-      return json({ deliveries: await hub.poll(sessionKey, Number.isFinite(timeout) ? timeout : 25_000, req.signal) });
+      const seen = url.searchParams.get("model") ?? undefined;
+      return json(await hub.poll(sessionKey, Number.isFinite(timeout) ? timeout : 25_000, req.signal, seen));
     }
     if (method === "POST" && parts[2] === "ack") return json((hub.ack(sessionKey, optStrings((await body(req)).ids, "ids") ?? []), { ok: true }));
   }
@@ -230,6 +236,16 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     return json({ events: hub.events.history(parts[2]) });
   }
   if (method === "GET" && parts[1] === "prompts") return json({ prompts: hub.prompts() });
+  if (method === "GET" && parts[1] === "models") return json({ models: await hub.models(url.searchParams.get("refresh") === "1") });
+  if (method === "POST" && parts[1] === "roles" && parts[2] && parts[3] === "model") {
+    const b = await body(req);
+    const field = (v: unknown) => {
+      if (v === null || v === undefined || v === "") return null;
+      if (typeof v !== "string") throw new HttpError(400, "team: model and effort are strings or null");
+      return v;
+    };
+    return json({ role: parts[2], ...hub.setRoleModel(parts[2], field(b.model), field(b.effort)) });
+  }
   if (method === "POST" && parts[1] === "prompts" && parts[2] === "save") {
     const b = await body(req);
     const expect = b.expectMtime;
