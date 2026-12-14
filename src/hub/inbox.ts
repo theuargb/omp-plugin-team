@@ -15,10 +15,19 @@ export interface InboxItem {
   kind: DeliveryKind;
   content: string;
   card?: string;
+  /** Sender label (`implementer#2`, `owner`), or `cards` / `schedule` / `env` for hub-made items; unset on old items. */
+  from?: string;
+}
+
+export interface Taken {
+  instance: number;
+  at: string;
 }
 
 const COMPACT_OVER = 5000;
 const KEEP_ACKED = 500;
+/** Items kept for the board's message lane, acked or not. */
+const RECENT_ITEMS = 100;
 
 function readLines<T>(path: string): T[] {
   if (!existsSync(path)) return [];
@@ -38,6 +47,9 @@ export class Inbox {
   private pending = new Map<string, InboxItem>();
   /** Pool item id → key of the session it is assigned to. */
   private assigned = new Map<string, string>();
+  /** The newest RECENT_ITEMS items, oldest first, and who took (acked) them. */
+  private recent: InboxItem[] = [];
+  private taken = new Map<string, Taken>();
 
   constructor(
     private readonly sessions: Sessions,
@@ -46,8 +58,12 @@ export class Inbox {
     if (!files) return;
     mkdirSync(dirname(files.inbox), { recursive: true });
     const items = readLines<InboxItem>(files.inbox);
-    const acked = new Set(readLines<{ id: string }>(files.acks).map((a) => a.id));
+    const acks = readLines<{ id: string; instance?: number; at?: string }>(files.acks);
+    const acked = new Set(acks.map((a) => a.id));
     for (const item of items) if (!acked.has(item.id)) this.pending.set(item.id, item);
+    this.recent = items.slice(-RECENT_ITEMS);
+    const kept = new Set(this.recent.map((i) => i.id));
+    for (const a of acks) if (kept.has(a.id) && a.instance !== undefined && a.at) this.taken.set(a.id, { instance: a.instance, at: a.at });
     if (items.length > COMPACT_OVER) {
       const keep = [...items.filter((i) => acked.has(i.id)).slice(-KEEP_ACKED), ...this.pending.values()];
       writeFileSync(files.inbox, keep.map((i) => JSON.stringify(i) + "\n").join(""));
@@ -57,6 +73,8 @@ export class Inbox {
   enqueue(input: Omit<InboxItem, "id" | "at">): InboxItem {
     const item: InboxItem = { id: randomUUID(), at: isoNow(), ...input };
     this.pending.set(item.id, item);
+    this.recent.push(item);
+    if (this.recent.length > RECENT_ITEMS) this.taken.delete(this.recent.shift()!.id);
     if (this.files) appendFileSync(this.files.inbox, JSON.stringify(item) + "\n");
     this.deliver(item);
     return item;
@@ -120,10 +138,12 @@ export class Inbox {
 
   ack(session: Session, ids: string[]): void {
     const lines: string[] = [];
+    const at = isoNow();
     for (const id of ids) {
       if (!this.pending.delete(id)) continue;
       this.assigned.delete(id);
-      lines.push(JSON.stringify({ id, sessionId: session.sessionId, instance: session.instance, at: isoNow() }) + "\n");
+      if (this.recent.some((i) => i.id === id)) this.taken.set(id, { instance: session.instance, at });
+      lines.push(JSON.stringify({ id, sessionId: session.sessionId, instance: session.instance, at }) + "\n");
     }
     if (this.files && lines.length) appendFileSync(this.files.acks, lines.join(""));
   }
@@ -136,5 +156,15 @@ export class Inbox {
 
   all(): InboxItem[] {
     return [...this.pending.values()];
+  }
+
+  /** The recent items, newest first, with who took each one. */
+  history(): { item: InboxItem; taken?: Taken }[] {
+    const out: { item: InboxItem; taken?: Taken }[] = [];
+    for (let i = this.recent.length - 1; i >= 0; i--) {
+      const item = this.recent[i]!;
+      out.push({ item, taken: this.taken.get(item.id) });
+    }
+    return out;
   }
 }

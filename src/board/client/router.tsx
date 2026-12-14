@@ -12,9 +12,11 @@ import {
   promptsDefaults,
   promptsSearch,
   teamDefaults,
+  teamPageDefaults,
+  teamPageSearch,
   teamSearch,
 } from "./search.ts";
-import { BoardPage, CardsPage, WorkflowPage } from "./views/cards/CardsView.tsx";
+import { BoardPage, CardsPage } from "./views/cards/CardsView.tsx";
 import { ContractsView } from "./views/contracts/ContractsView.tsx";
 import { EnvsView } from "./views/envs/EnvsView.tsx";
 import { PromptsView } from "./views/prompts/PromptsView.tsx";
@@ -35,7 +37,7 @@ const indexRoute = createRoute({
   },
 });
 
-// Cards, Board and Workflow share the card filters; Team (roster) and Town share the crew search.
+// Cards, Board and Team share the card filters; Team and Town share the crew slot search.
 const cardsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/cards",
@@ -52,19 +54,12 @@ const boardRoute = createRoute({
   component: BoardPage,
 });
 const boardCardRoute = createRoute({ getParentRoute: () => boardRoute, path: "$cardId", component: Nothing });
-const workflowRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/workflow",
-  validateSearch: cardsSearch,
-  search: { middlewares: [stripSearchParams(cardsDefaults)] },
-  component: WorkflowPage,
-});
 
 const teamRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/team",
-  validateSearch: teamSearch,
-  search: { middlewares: [stripSearchParams(teamDefaults)] },
+  validateSearch: teamPageSearch,
+  search: { middlewares: [stripSearchParams(teamPageDefaults)] },
   component: TeamView,
 });
 const roleRoute = createRoute({ getParentRoute: () => teamRoute, path: "$role", component: Nothing });
@@ -117,7 +112,6 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   cardsRoute.addChildren([cardRoute]),
   boardRoute.addChildren([boardCardRoute]),
-  workflowRoute,
   teamRoute.addChildren([roleRoute]),
   townRoute.addChildren([townRoleRoute]),
   envsRoute.addChildren([copyRoute]),

@@ -103,7 +103,7 @@ export class Router {
           : g.kind === "queue"
             ? `[cards] Fixed cards to verify on your next run (${dir}):\n${g.lines.join("\n")}`
             : `[cards] These cards now wait on you (${dir}):\n${g.lines.join("\n")}\nAct on them per your prompt. A message about the same card is the same task, not a second one.`;
-      inbox.enqueue({ to: { role: g.role, instance: g.instance }, kind: g.kind, content, card: g.card });
+      inbox.enqueue({ to: { role: g.role, instance: g.instance }, kind: g.kind, content, card: g.card, from: "cards" });
     }
 
     this.snapshot = next;

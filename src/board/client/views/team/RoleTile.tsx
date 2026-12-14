@@ -83,12 +83,13 @@ export type Base = "/team" | "/town";
 
 export function openSlot(navigate: ReturnType<typeof useNavigate>, base: Base, role: string, i: number, tab: TeamSearch["tab"] = "session") {
   const search = { i, tab };
-  if (base === "/team") void navigate({ to: "/team/$role", params: { role }, search });
+  // Team keeps its card filters across slot changes.
+  if (base === "/team") void navigate({ to: "/team/$role", params: { role }, search: (s) => ({ ...s, ...search }) });
   else void navigate({ to: "/town/$role", params: { role }, search });
 }
 
 export function closeSlot(navigate: ReturnType<typeof useNavigate>, base: Base) {
-  if (base === "/team") void navigate({ to: "/team" });
+  if (base === "/team") void navigate({ to: "/team", search: true });
   else void navigate({ to: "/town" });
 }
 

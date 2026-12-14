@@ -24,6 +24,11 @@ export const teamSearch = z.object({
 });
 export type TeamSearch = z.output<typeof teamSearch>;
 
+/** The Team page: the workflow graph keeps the card filters, plus the role pane's slot and tab. */
+export const teamPageDefaults = { ...cardsDefaults, ...teamDefaults } as const;
+export const teamPageSearch = cardsSearch.extend(teamSearch.shape);
+export type TeamPageSearch = z.output<typeof teamPageSearch>;
+
 export const envsDefaults = { tab: "services", log: "" } as const;
 export const envsSearch = z.object({
   tab: z.enum(["services", "canvas", "tasks", "ops"]).default("services").catch("services"),

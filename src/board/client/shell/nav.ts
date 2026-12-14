@@ -9,11 +9,10 @@ import {
   ScrollTextIcon,
   ServerIcon,
   UsersIcon,
-  WorkflowIcon,
 } from "lucide-react";
 import type { BoardData } from "../api.ts";
 
-export type NavPath = "/cards" | "/board" | "/workflow" | "/team" | "/town" | "/envs" | "/schedules" | "/prompts" | "/contracts" | "/reports";
+export type NavPath = "/cards" | "/board" | "/team" | "/town" | "/envs" | "/schedules" | "/prompts" | "/contracts" | "/reports";
 
 export interface NavItem {
   to: NavPath;
@@ -32,7 +31,6 @@ export function navGroups(data: BoardData): NavItem[][] {
     [
       { to: "/cards", label: "Cards", icon: ListTodoIcon, count: pings, tone: "warn" },
       { to: "/board", label: "Board", icon: KanbanIcon },
-      { to: "/workflow", label: "Workflow", icon: WorkflowIcon },
     ],
     [
       { to: "/team", label: "Team", icon: UsersIcon, count: data.who.sessions.length },

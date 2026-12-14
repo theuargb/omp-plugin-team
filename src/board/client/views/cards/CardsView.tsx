@@ -1,5 +1,5 @@
-// Board client: the Cards, Board and Workflow pages. They share the card filters (URL search, remembered in
-// localStorage) and the toolbar; Cards and Board open the card pane beside them. Every change goes through the
+// Board client: the Cards and Board pages. They share the card filters (URL search, remembered in localStorage) and
+// the toolbar with the Team page; Cards and Board open the card pane beside them. Every change goes through the
 // workflow engine as `owner`.
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo } from "react";
@@ -15,13 +15,12 @@ import { CardPane } from "./CardPane.tsx";
 import { CardsToolbar, DisplayMenu, type Property } from "./CardsToolbar.tsx";
 import { FILTER_KEYS, type Filters, hasFilters, NO_FILTERS, useStored, visible } from "./helpers.ts";
 import { NewCardDialog } from "./NewCardDialog.tsx";
-import { WorkflowFlow } from "./WorkflowFlow.tsx";
 
 const STORE = "omp-team.cards.search";
-type Base = "/cards" | "/board" | "/workflow";
+type Base = "/cards" | "/board" | "/team";
 
 /** Filters from the URL (restored from the last visit when the URL has none) and the cards they let through. */
-function useCards(base: Base) {
+export function useCards(base: Base) {
   const data = useBoard();
   const search = useSearch({ from: base });
   const navigate = useNavigate({ from: base });
@@ -128,14 +127,3 @@ export function BoardPage() {
   );
 }
 
-export function WorkflowPage() {
-  const { data, search, setSearch, shown } = useCards("/workflow");
-  const navigate = useNavigate();
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <CardsToolbar data={data} search={search} shown={shown} setSearch={setSearch} />
-      <WorkflowFlow data={data} cards={shown} onPickStatus={(status) => void navigate({ to: "/cards", search: (s) => ({ ...s, status }) })} />
-      <NewCardDialog data={data} />
-    </div>
-  );
-}

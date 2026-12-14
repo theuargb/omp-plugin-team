@@ -1,5 +1,6 @@
 // Keeps a React Flow graph fitted to its container when it resizes (panes, rail, window). Spread `props` on ReactFlow:
-// the initial fit is React Flow's own (it waits for the nodes to be measured).
+// the initial fit is React Flow's own (it waits for the nodes to be measured), plus one on the frame after init, for
+// containers (resizable panels) that settle their size before React Flow hands out its instance.
 import { useEffect, useRef } from "react";
 
 interface Fittable {
@@ -26,7 +27,10 @@ export function useAutoFit<T extends HTMLElement>() {
   }, []);
   const props = {
     fitView: true,
-    onInit: (instance: Fittable) => void (flow.current = instance),
+    onInit: (instance: Fittable) => {
+      flow.current = instance;
+      requestAnimationFrame(() => void instance.fitView());
+    },
   };
   return { ref, props };
 }

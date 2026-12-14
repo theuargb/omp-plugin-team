@@ -84,10 +84,12 @@ The agents get the change on their next turn. You do not need to restart them.
 
 ## Additional features
 
-![The workflow page: statuses and the roles that move cards between them](docs/images/workflow.png)
+![The workflow graph: statuses and the roles that move cards between them](docs/images/workflow.png)
 
-- **Board pages:** cards, kanban board, workflow graph, team, a pixel-art office (Town), prompts and contracts.
-  Press ⌘K to go to any card or page.
+- **Board pages:** cards, kanban board, Team (the workflow graph with each agent on the status of its card, and a
+  live list of messages and wake-ups), Town (an isometric office with a room per board column, where agents sit
+  at their card's desk, rest in the lounge or sleep off duty), prompts and contracts. Press ⌘K to go to any card
+  or page.
 - **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the
   message waits in its inbox.
 - **Environments:** the hub starts and stops your dev servers and tasks. You set which roles can use each one.

@@ -24,6 +24,7 @@ import type {
   PolicyCheckRequest,
   PolicyCheckResponse,
   PollResponse,
+  DeliveryKind,
   RegisterRequest,
   RegisterResponse,
   RoleModel,
@@ -78,7 +79,8 @@ export interface BoardData {
   trackerDir: string;
   trackerError?: string;
   configError?: string;
-  columns: { id: string; label: string }[];
+  /** `active`: some status of the column has a nextOwner rule (cards there wait on someone). */
+  columns: { id: string; label: string; active: boolean }[];
   statuses: string[];
   roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null }[];
   /** Card id prefix → owning role. */
@@ -103,6 +105,10 @@ export interface BoardData {
   };
   /** One slot per role instance, in config role order. */
   crew: CrewSlot[];
+  /** Recent inbox items (messages, wake-ups, pings), newest first. */
+  messages: MessageView[];
+  /** Recent card creates and moves, newest first. */
+  moves: CardEvent[];
 }
 
 export interface CrewSlot {
@@ -112,6 +118,35 @@ export interface CrewSlot {
   branch?: string;
   /** The newest card event this slot made. */
   lastEvent?: CardEvent;
+  /** The card the slot is on: the one it last acted on, while that card waits on its role or it made the last change. */
+  focus?: string;
+}
+
+export interface MessageView {
+  id: string;
+  at: string;
+  /** Sender label, or `cards` / `schedule` / `env` / `hub` for hub-made items. */
+  from: string;
+  to: string;
+  kind: DeliveryKind;
+  card?: string;
+  /** The first line, without the `[team] a → b: ` header, at most 160 chars. */
+  text: string;
+  takenBy?: string;
+  takenAt?: string;
+}
+
+/** The card a crew slot is on (see CrewSlot.focus). */
+export function focusOf(slot: { label: string; role: string }, cards: { id: string; next: string | null }[], events: EventLog): string | undefined {
+  const last = events.lastBy(slot.label);
+  const card = last && cards.find((c) => c.id === last.id);
+  if (!card) return undefined;
+  if (card.next !== null && card.next !== slot.role) return undefined;
+  return events.history(card.id)[0]?.actor === slot.label || card.next === slot.role ? card.id : undefined;
+}
+
+function messageText(content: string): string {
+  return (content.split("\n", 1)[0] ?? "").replace(/^\[team\] [^:]+: /, "").slice(0, 160);
 }
 
 export interface HubOptions {
@@ -176,7 +211,7 @@ export class Hub {
         liveLabels: (role) => this.sessions.ofRole(role).map((s) => labelOf(this.requireConfig(), role, s.instance)),
         isLive: (role, instance) => !!this.sessions.instance(role, instance),
         enqueue: (role, content) => {
-          const item = this.inbox.enqueue({ to: { role }, kind: "wake", content });
+          const item = this.inbox.enqueue({ to: { role }, kind: "wake", content, from: "schedule" });
           this.changed();
           return item.id;
         },
@@ -191,7 +226,7 @@ export class Hub {
         root,
         config: () => this.requireConfig(),
         deliver: (to, content) => {
-          this.inbox.enqueue({ to, kind: "wake", content });
+          this.inbox.enqueue({ to, kind: "wake", content, from: "env" });
           this.changed();
         },
         notify: (title, text) => this.notify("env", title, text),
@@ -726,7 +761,7 @@ export class Hub {
       (from.role === OWNER
         ? "This is the owner (the human); answer in this session."
         : `Reply with team_send to "${fromLabel}" only when they need an answer or a result; never just to acknowledge.`);
-    this.inbox.enqueue({ to, kind: "message", content, card: input.card });
+    this.inbox.enqueue({ to, kind: "message", content, card: input.card, from: fromLabel });
     this.changed();
     const live = to.instance !== undefined ? this.sessions.instance(to.role, to.instance) : this.sessions.ofRole(to.role)[0];
     if (live) return { status: "delivered", detail: `delivered to ${labelOf(config, live.role, live.instance)}` };
@@ -762,12 +797,13 @@ export class Hub {
         ownerPing: !!last && last.by !== OWNER && Array.isArray(last.to) && last.to.includes(OWNER),
       };
     });
+    const routed = new Set(config.raw.nextOwner.flatMap((rule) => (Array.isArray(rule.status) ? rule.status : [rule.status])));
     return {
       root: this.root,
       trackerDir: config.trackerDir,
       trackerError: this.trackerError,
       configError: this.configError,
-      columns: config.columns.map((c) => ({ id: c.id, label: c.label })),
+      columns: config.columns.map((c) => ({ id: c.id, label: c.label, active: c.statuses.some((e) => routed.has(e.status)) })),
       statuses: config.statuses,
       roles: [...config.roles.values()].map((r) => ({
         name: r.name,
@@ -808,9 +844,29 @@ export class Hub {
             instance: i + 1,
             branch: worktreeSlot(config, this.root, r.name, i + 1)?.branch,
             lastEvent: this.events.lastBy(label),
+            focus: focusOf({ label, role: r.name }, placed, this.events),
           };
         }),
       ),
+      messages: this.inbox
+        .history()
+        .filter(({ item }) => config.roles.has(item.to.role))
+        .slice(0, 50)
+        .map(({ item, taken }) => ({
+          id: item.id,
+          at: item.at,
+          from: item.from ?? "hub",
+          to: labelOf(config, item.to.role, item.to.instance),
+          kind: item.kind,
+          card: item.card,
+          text: messageText(item.content),
+          takenBy: taken && labelOf(config, item.to.role, taken.instance),
+          takenAt: taken?.at,
+        })),
+      moves: this.events
+        .recent(200)
+        .filter((e) => e.op === "move" || e.op === "create")
+        .slice(0, 30),
     };
   }
 
