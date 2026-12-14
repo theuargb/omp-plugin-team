@@ -418,7 +418,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
         const bound = state.bound;
         if (!bound) return;
         const r = await state.client.get<PollResponse>(
-          `/sessions/${encodeURIComponent(bound.key)}/poll?timeout=${POLL_TIMEOUT_MS}&model=${encodeURIComponent(state.appliedModel ?? "")}`,
+          `/sessions/${encodeURIComponent(bound.key)}/poll?timeout=${POLL_TIMEOUT_MS}&model=${encodeURIComponent(state.appliedModel ?? "")}&turn=${encodeURIComponent(state.busySince ?? "")}`,
           signal,
         );
         if (signal.aborted) return;

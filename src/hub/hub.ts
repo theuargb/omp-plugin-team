@@ -536,11 +536,12 @@ export class Hub {
     }
   }
 
-  setBusy(key: string, busy: boolean): void {
+  /** `since` = when the turn began, as the session saw it (default now). */
+  setBusy(key: string, busy: boolean, since?: number): void {
     const session = this.sessions.get(key);
     if (session.busy === busy) return;
     session.busy = busy;
-    session.busySince = busy ? Date.now() : undefined;
+    session.busySince = busy ? (since !== undefined && !Number.isNaN(since) ? since : Date.now()) : undefined;
     if (busy) session.stuckNotified = false;
     else this.scheduler.idle(session.role, session.instance);
     this.changed();

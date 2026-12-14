@@ -115,6 +115,9 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
     if (method === "GET" && parts[2] === "poll") {
       const timeout = Number(url.searchParams.get("timeout") ?? 25_000);
       const seen = url.searchParams.get("model") ?? undefined;
+      // The session's turn state at poll time (`turn=` = idle): heals a lost state post within one poll.
+      const turn = url.searchParams.get("turn");
+      if (turn !== null) hub.setBusy(sessionKey, turn !== "", turn ? Date.parse(turn) : undefined);
       return json(await hub.poll(sessionKey, Number.isFinite(timeout) ? timeout : 25_000, req.signal, seen));
     }
     if (method === "POST" && parts[2] === "ack") return json((hub.ack(sessionKey, optStrings((await body(req)).ids, "ids") ?? []), { ok: true }));

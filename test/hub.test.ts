@@ -55,6 +55,11 @@ describe("hub process", () => {
     expect(await business()).toMatchObject({ busy: false });
     await client.post<PolicyCheckResponse>("/policy/check", { key: fresh.key, command: "ls" });
     expect(await business()).toMatchObject({ busy: true });
+    // Every poll carries the session's turn state; a lost state post heals on the next poll.
+    await client.get(`/sessions/${fresh.key}/poll?timeout=0&turn=`);
+    expect(await business()).toMatchObject({ busy: false });
+    await client.get(`/sessions/${fresh.key}/poll?timeout=0&turn=${encodeURIComponent(since)}`);
+    expect(await business()).toMatchObject({ busy: true, busySince: since });
   });
 
   test("REVIEW from implementer reaches review's poll; TAG from implementer is refused", async () => {
