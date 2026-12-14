@@ -1,27 +1,10 @@
-// Page toolbar shared by every view: one 44 px row under the nav — filters/search on the left, a muted summary and the
-// page's actions on the right. Filter chips show the active filters; each removes its own.
-import { useRouterState } from "@tanstack/react-router";
+// The one toolbar every page has, a 44 px row under the nav (the nav already names the page): filters/search on the
+// left, a muted summary and the page's actions on the right. Filter chips show the active filters; each removes its own.
 import { SearchIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useBoard } from "../api.ts";
-import { navItems } from "./nav.ts";
 
-/** Starts with the page's icon and name (from the nav) unless `title={false}`. */
-export function PageBar({ children, className, title = true }: { children: React.ReactNode; className?: string; title?: boolean }) {
-  const data = useBoard();
-  const path = useRouterState({ select: (s) => s.location.pathname });
-  const page = title ? navItems(data).find((n) => path === n.to || path.startsWith(`${n.to}/`)) : undefined;
-  return (
-    <div className={cn("flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5", className)}>
-      {page && (
-        <h1 className="mr-1 flex items-center gap-1.5 text-[13px] font-semibold">
-          <page.icon className="size-4 text-muted-foreground" />
-          {page.label}
-        </h1>
-      )}
-      {children}
-    </div>
-  );
+export function PageBar({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <div className={cn("flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5", className)}>{children}</div>;
 }
 
 /** Muted inline facts (`12 cards · 3 wait on you`), pushed right with `ml-auto` by default. */

@@ -93,14 +93,19 @@ export function closeSlot(navigate: ReturnType<typeof useNavigate>, base: Base) 
   else void navigate({ to: "/town" });
 }
 
-/** `N roles · N live · N working · N pending · N locks held` (zero parts omitted except roles). */
-export function TeamSummary({ data }: { data: BoardData }) {
+/** `8 roles · 6 live · 2 working · 3 pending · 1 locks held`, zero counts left out. */
+export function teamFacts(data: BoardData): string {
   const live = data.who.sessions.length;
   const working = data.who.sessions.filter((s) => s.busy).length;
   const pending = data.who.sessions.reduce((n, s) => n + s.pending, 0) + data.who.idleRoles.reduce((n, r) => n + r.pending, 0);
   const held = data.locks.filter((l) => l.holders.length > 0).length;
-  const parts = [`${data.roles.length} roles`, live && `${live} live`, working && `${working} working`, pending && `${pending} pending`, held && `${held} locks held`].filter(Boolean);
-  return <PageSummary>{parts.join(" · ")}</PageSummary>;
+  return [`${data.roles.length} roles`, live && `${live} live`, working && `${working} working`, pending && `${pending} pending`, held && `${held} locks held`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function TeamSummary({ data }: { data: BoardData }) {
+  return <PageSummary>{teamFacts(data)}</PageSummary>;
 }
 
 /** Compact duration since `since` ("45s", "12m", "3h"), title = exact time. */

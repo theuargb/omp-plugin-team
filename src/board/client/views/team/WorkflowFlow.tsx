@@ -13,12 +13,24 @@ import {
   MarkerType,
   type Node,
   type NodeProps,
+  Panel,
   Position,
   ReactFlow,
 } from "@xyflow/react";
-import { createContext, useContext, useMemo, useState } from "react";
+import { WaypointsIcon } from "lucide-react";
+import { createContext, useContext, useMemo } from "react";
 import type { BoardCard, BoardData, CrewSlot } from "@/api.ts";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { layout, NODE_H, NODE_W, type Route, routeKey, smoothPath } from "@/flow/layout.ts";
 import { cn } from "@/lib/utils";
@@ -200,26 +212,59 @@ function Lobby({ data, placed, selected, onOpenSlot }: { data: BoardData; placed
   );
 }
 
+function transitionRoles(workflow: BoardData["workflow"]): string[] {
+  return [...new Set(workflow.transitions.flatMap((t) => t.by))].sort();
+}
+
+/** Toolbar menu narrowing the graph's edges to the transitions some roles may make. */
+export function EdgeRolesFilter({ data, roles, onChange }: { data: BoardData; roles: string[]; onChange: (roles: string[]) => void }) {
+  const all = useMemo(() => transitionRoles(data.workflow), [data.workflow]);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button size="sm" variant={roles.length ? "secondary" : "ghost"} className={cn(!roles.length && "text-muted-foreground")} />}>
+        <WaypointsIcon /> {roles.length ? `Transitions by ${roles.join(", ")}` : "Transitions"}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-52">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Show transitions made by</DropdownMenuLabel>
+          {all.map((r) => (
+            <DropdownMenuCheckboxItem key={r} checked={roles.includes(r)} onCheckedChange={(v) => onChange(v ? [...roles, r] : roles.filter((x) => x !== r))}>
+              {r}
+            </DropdownMenuCheckboxItem>
+          ))}
+        </DropdownMenuGroup>
+        {roles.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => onChange([])}>All roles</DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function WorkflowFlow({
   data,
   cards,
+  roles,
   onPickStatus,
   onOpenSlot,
   selected,
 }: {
   data: BoardData;
   cards: BoardCard[];
+  /** Draw only transitions these roles may make; empty = all. */
+  roles: string[];
   onPickStatus: (status: string) => void;
   onOpenSlot: (label: string) => void;
   selected?: string;
 }) {
-  const [roles, setRoles] = useState<string[]>([]);
   const now = useNow();
   const fit = useAutoFit<HTMLDivElement>();
   const shapes = useStatusShapes(data);
   const { workflow } = data;
 
-  const allRoles = useMemo(() => [...new Set(workflow.transitions.flatMap((t) => t.by))].sort(), [workflow]);
   const shown = (by: string[]) => !roles.length || by.some((r) => roles.includes(r));
   /** Transitions from or to every status ("*" in the config) would draw an edge to every node; they become node text. */
   const all = workflow.statuses.length;
@@ -364,18 +409,6 @@ export function WorkflowFlow({
   return (
     <CrewContext.Provider value={crew}>
       <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
-        <span>roles</span>
-        <ToggleGroup multiple size="sm" variant="outline" spacing={0} value={roles} onValueChange={(v) => setRoles(v as string[])}>
-          {allRoles.map((r) => (
-            <ToggleGroupItem key={r} value={r} className="px-2 text-xs">
-              {r}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        {roles.length > 0 && <span>transitions by the selected roles · none selected shows all</span>}
-        {wild.anyAny.length > 0 && <span className="ml-auto">any → any: {wild.anyAny.join(", ")}</span>}
-      </div>
         <div className="flex min-h-0 flex-1">
           <div className="w-56 shrink-0 overflow-auto border-r p-2">
             <Lobby data={data} placed={placedSlots} selected={selected} onOpenSlot={onOpenSlot} />
@@ -396,6 +429,11 @@ export function WorkflowFlow({
         >
           <Background />
           <Controls showInteractive={false} />
+          {wild.anyAny.length > 0 && (
+            <Panel position="top-right" className="text-xs text-muted-foreground">
+              any → any: {wild.anyAny.join(", ")}
+            </Panel>
+          )}
         </ReactFlow>
           </div>
         </div>

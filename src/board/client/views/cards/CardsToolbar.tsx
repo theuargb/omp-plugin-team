@@ -57,14 +57,20 @@ export function CardsToolbar({
   shown,
   setSearch,
   display,
+  tools,
+  summary,
 }: {
   data: BoardData;
   search: CardsSearch;
   /** Cards after the filters. */
   shown: BoardCard[];
   setSearch: (patch: Partial<CardsSearch>) => void;
-  /** The list's Display menu (group by, properties); absent on Board/Workflow. */
+  /** The list's Display menu (group by, properties); absent on Board/Team. */
   display?: React.ReactNode;
+  /** The page's own controls after the search box. */
+  tools?: React.ReactNode;
+  /** The page's facts before the card count. */
+  summary?: React.ReactNode;
 }) {
   const shapes = useStatusShapes(data);
   const facets: Facet[] = ["status", "next", "assignee", "prefix"];
@@ -73,7 +79,7 @@ export function CardsToolbar({
   const filtered = active.length > 0 || !!search.q || !!search.waits;
 
   return (
-    <PageBar title={false}>
+    <PageBar>
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button size="sm" variant="ghost" className="text-muted-foreground" />}>
           <ListFilterIcon /> Filter
@@ -134,7 +140,9 @@ export function CardsToolbar({
         </Button>
       )}
       <SearchBox value={search.q} onChange={(q) => setSearch({ q })} placeholder="Search cards" />
+      {tools}
       <PageSummary>
+        {summary && <span>{summary} ·</span>}
         {filtered ? `${shown.length} of ${data.cards.length} cards` : `${data.cards.length} cards`}
       </PageSummary>
       {display}

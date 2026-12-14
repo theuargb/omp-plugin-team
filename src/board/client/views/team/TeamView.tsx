@@ -7,15 +7,14 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useListNav } from "@/hotkeys.ts";
 import { MasterDetail } from "@/shell/MasterDetail.tsx";
-import { PageBar } from "@/shell/PageBar.tsx";
 import { CardsToolbar } from "../cards/CardsToolbar.tsx";
 import { useCards } from "../cards/CardsView.tsx";
 import { NewCardDialog } from "../cards/NewCardDialog.tsx";
 import { Locks } from "./Locks.tsx";
 import { MessagesLane } from "./MessagesLane.tsx";
 import { RolePane } from "./RolePane.tsx";
-import { RoleTile, TeamSummary, closeSlot, openSlot } from "./RoleTile.tsx";
-import { WorkflowFlow } from "./WorkflowFlow.tsx";
+import { RoleTile, closeSlot, openSlot, teamFacts } from "./RoleTile.tsx";
+import { EdgeRolesFilter, WorkflowFlow } from "./WorkflowFlow.tsx";
 
 type Lane = "messages" | "crew" | "locks";
 
@@ -26,6 +25,8 @@ export function TeamView() {
   const { role } = useParams({ strict: false }) as { role?: string };
   const slot = role ? data.crew.find((c) => c.role === role && c.instance === i) : undefined;
   const [lane, setLane] = useState<Lane>("messages");
+  /** Draw only the transitions these roles may make; empty = all. */
+  const [roles, setRoles] = useState<string[]>([]);
 
   const open = useCallback(
     (label: string) => {
@@ -44,6 +45,7 @@ export function TeamView() {
         <WorkflowFlow
           data={data}
           cards={shown}
+          roles={roles}
           selected={slot?.label}
           onOpenSlot={open}
           onPickStatus={(status) => void navigate({ to: "/cards", search: (s) => ({ ...s, status }) })}
@@ -82,10 +84,14 @@ export function TeamView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PageBar>
-        <TeamSummary data={data} />
-      </PageBar>
-      <CardsToolbar data={data} search={search} shown={shown} setSearch={setSearch} />
+      <CardsToolbar
+        data={data}
+        search={search}
+        shown={shown}
+        setSearch={setSearch}
+        tools={<EdgeRolesFilter data={data} roles={roles} onChange={setRoles} />}
+        summary={teamFacts(data)}
+      />
       <MasterDetail id="team" list={list} detail={slot ? <RolePane data={data} slot={slot} tab={tab} base="/team" /> : null} />
       <NewCardDialog data={data} />
     </div>

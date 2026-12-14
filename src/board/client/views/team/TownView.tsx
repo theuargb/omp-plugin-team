@@ -32,18 +32,18 @@ export function TownView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageBar>
+        {archive.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <span>Archive</span>
+            {archive.map((c) => (
+              <Link key={c.id} to="/board" className={`${chip} hover:text-foreground`}>
+                {c.label} {data.cards.filter((card) => card.column === c.id).length}
+              </Link>
+            ))}
+          </div>
+        )}
         <TeamSummary data={data} />
       </PageBar>
-      {archive.length > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-1 text-xs text-muted-foreground">
-          <span>Archive</span>
-          {archive.map((c) => (
-            <Link key={c.id} to="/board" className={`${chip} hover:text-foreground`}>
-              {c.label} {data.cards.filter((card) => card.column === c.id).length}
-            </Link>
-          ))}
-        </div>
-      )}
       <MasterDetail
         id="town"
         list={<TownScene data={data} onOpen={onOpen} selected={slot?.label} />}
