@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { OWNER } from "../config/load.ts";
 import type { CompiledConfig } from "../config/schema.ts";
 import type { DeliveryKind } from "../shared/protocol.ts";
-import { nextOwner, parseRecipient } from "../workflow/engine.ts";
+import { blockers, nextOwner, parseRecipient } from "../workflow/engine.ts";
 import type { Card, Comment } from "../workflow/types.ts";
 import type { Inbox } from "./inbox.ts";
 import type { Sessions } from "./sessions.ts";
@@ -12,6 +12,8 @@ import type { Sessions } from "./sessions.ts";
 interface Snapshot {
   states: Record<string, string>;
   comments: Record<string, number>;
+  /** Card id → its unfinished dependencies (`dependsOn`); absent in snapshots written before dependencies. */
+  blocked?: Record<string, string[]>;
 }
 
 const MAX_TEXT = 600;
@@ -50,7 +52,8 @@ export class Router {
     inbox: Inbox,
     observe?: (card: Card, previous: string | undefined) => void,
   ): number {
-    const next: Snapshot = { states: {}, comments: {} };
+    const next: Snapshot = { states: {}, comments: {}, blocked: {} };
+    const byId = new Map(cards.map((c) => [c.id, c]));
     const groups = new Map<string, { role: string; instance?: number; kind: DeliveryKind; lines: string[]; card?: string }>();
     const add = (role: string, instance: number | undefined, kind: DeliveryKind, line: string, card: string) => {
       const key = `${role}#${instance ?? ""}:${kind}`;
@@ -71,6 +74,8 @@ export class Router {
       next.states[card.id] = state;
       const comments: Comment[] = Array.isArray(card.comments) ? card.comments : [];
       next.comments[card.id] = comments.length;
+      const waiting = blockers(config, card, byId);
+      if (waiting.length) next.blocked![card.id] = waiting;
       if (!seen) continue;
 
       for (const comment of comments.slice(seen.comments[card.id] ?? 0)) {
@@ -88,11 +93,16 @@ export class Router {
         }
       }
 
-      if (seen.states[card.id] === state) continue;
-      observe?.(card, seen.states[card.id]);
+      // A card waiting on dependencies wakes nobody; the tick its last dependency clears wakes its next owner.
+      const changed = seen.states[card.id] !== state;
+      if (changed) observe?.(card, seen.states[card.id]);
+      if (waiting.length) continue;
+      const cleared = seen.blocked?.[card.id];
+      if (!changed && !cleared) continue;
       const owner = nextOwner(config, card);
-      if (!owner || card.by === owner.role) continue;
-      add(owner.role, stickyInstance(card, owner.role), owner.delivery, cardLine(card), card.id);
+      if (!owner || (changed && card.by === owner.role)) continue;
+      const line = cleared ? `${cardLine(card)} (dependency cleared: ${cleared.join(", ")})` : cardLine(card);
+      add(owner.role, stickyInstance(card, owner.role), owner.delivery, line, card.id);
     }
 
     const dir = config.trackerDir;

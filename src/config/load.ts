@@ -115,6 +115,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     condition(`nextOwner[${i}].when`, n.when);
   });
   (raw.assigners ?? []).forEach((r, i) => role(`assigners[${i}]`, r));
+  raw.dependsOn?.clearedAt.forEach((s, i) => status(`dependsOn.clearedAt[${i}]`, s));
   for (const [verb, def] of Object.entries(raw.verbs ?? {})) {
     def.to?.forEach((r, j) => role(`verbs.${verb}.to[${j}]`, r));
     def.from?.forEach((r, j) => role(`verbs.${verb}.from[${j}]`, r));

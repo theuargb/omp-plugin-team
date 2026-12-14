@@ -27,6 +27,39 @@ export function nextOwner(config: CompiledConfig, card: Card): { role: string; d
   return undefined;
 }
 
+/** The card's `dependsOn` ids (a string or a list of strings; anything else counts as none). */
+export function dependencyIds(card: Card): string[] {
+  const value = card.dependsOn;
+  const list = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+  return list.filter((id): id is string => typeof id === "string" && id !== "");
+}
+
+/**
+ * The dependencies holding the card back: listed cards not yet in a `dependsOn.clearedAt` status. Empty when the
+ * config has no `dependsOn`, and for ids not on the board.
+ */
+export function blockers(config: CompiledConfig, card: Card, byId: ReadonlyMap<string, Card>): string[] {
+  const cleared = config.raw.dependsOn?.clearedAt;
+  if (!cleared) return [];
+  return dependencyIds(card).filter((id) => {
+    const dep = byId.get(id);
+    return dep !== undefined && !cleared.includes(dep.status);
+  });
+}
+
+/** Rejects a `dependsOn` that is not a list of other existing card ids (only when the config tracks dependencies). */
+export function checkDependsOn(config: CompiledConfig, card: Card, exists: (id: string) => boolean): void {
+  if (!config.raw.dependsOn || card.dependsOn === undefined) return;
+  const value = card.dependsOn;
+  if (!Array.isArray(value) || !value.every((id) => typeof id === "string")) {
+    throw new WorkflowError('team: dependsOn is a list of card ids, e.g. ["T-0001"]');
+  }
+  for (const id of value as string[]) {
+    if (id === card.id) throw new WorkflowError(`team: ${card.id} cannot depend on itself`);
+    if (!exists(id)) throw new WorkflowError(`team: dependsOn: no card ${id}`);
+  }
+}
+
 /** Statuses the actor may move the card to. */
 export function allowedTargets(config: CompiledConfig, actor: Actor, card: Card): string[] {
   if (isOwner(actor)) return config.statuses.filter((s) => s !== card.status);

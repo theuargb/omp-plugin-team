@@ -70,6 +70,46 @@ describe("router", () => {
     expect(got[0]!.kind).toBe("wake");
   });
 
+  test("a card waiting on a dependency wakes nobody until the dependency clears, then wakes its next owner", async () => {
+    const hub = makeHub([card("T-0001", "open", { assignee: "implementer" })]);
+    await hub.route();
+    const director = register(hub, "director");
+    const dependent = await hub.createCard(hub.actorOf(director.key), {
+      title: "news pages",
+      status: "open",
+      assignee: "implementer",
+      fields: { dependsOn: ["T-0001"] },
+    });
+    await hub.route();
+    expect(hub.inbox.all()).toEqual([]);
+    const impl = register(hub, "implementer");
+    expect((await hub.queue(impl.key)).cards.map((c) => c.id)).toEqual(["T-0001"]);
+
+    await hub.moveCard(hub.actorOf(impl.key), { id: "T-0001", to: "in-progress", note: "taking it" });
+    await hub.moveCard(hub.actorOf(impl.key), { id: "T-0001", to: "handed-off", note: "REVIEW x" });
+    hub.inbox.ack(hub.sessions.get(impl.key), hub.inbox.take(hub.sessions.get(impl.key)).map((i) => i.id));
+    const review = register(hub, "review");
+    hub.inbox.ack(hub.sessions.get(review.key), hub.inbox.take(hub.sessions.get(review.key)).map((i) => i.id));
+    expect(hub.inbox.all()).toEqual([]);
+
+    await hub.moveCard(hub.actorOf(review.key), { id: "T-0001", to: "fixed", note: "fixed in abc" });
+    const wake = hub.inbox.all().find((i) => i.to.role === "implementer");
+    expect(wake?.kind).toBe("wake");
+    expect(wake?.content).toContain(`- ${dependent.id} open ← director`);
+    expect(wake?.content).toContain("(dependency cleared: T-0001)");
+    expect((await hub.queue(impl.key)).cards.map((c) => c.id)).toEqual([dependent.id]);
+  });
+
+  test("dependsOn must name existing other cards", async () => {
+    const hub = makeHub([card("T-0001", "open")]);
+    const director = register(hub, "director");
+    const file = (dependsOn: unknown) =>
+      hub.createCard(hub.actorOf(director.key), { title: "x", status: "open", fields: { dependsOn } });
+    await expect(file(["T-0404"])).rejects.toThrow("dependsOn: no card T-0404");
+    await expect(file("T-0001")).rejects.toThrow("dependsOn is a list of card ids");
+    await expect(hub.updateCard(hub.actorOf(director.key), "T-0001", { dependsOn: ["T-0001"] })).rejects.toThrow("cannot depend on itself");
+  });
+
   test("direct file edits are routed too (the safety net)", async () => {
     const hub = makeHub([card("T-0001", "in-progress", { by: "implementer" })]);
     await hub.route();

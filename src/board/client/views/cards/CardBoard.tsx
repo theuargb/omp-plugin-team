@@ -165,8 +165,8 @@ function CardTile({
         )}
         {c.ownerPing && <span className="rounded bg-warn/15 px-1.5 leading-5 text-warn">waits on you</span>}
         {c.next && (
-          <span className="rounded bg-muted px-1.5 leading-5">
-            → {roleEmoji(data, c.next)} {c.next}
+          <span className="rounded bg-muted px-1.5 leading-5" title={c.blockedBy.length ? `${c.next} starts once ${c.blockedBy.join(", ")} clear` : undefined}>
+            {c.blockedBy.length ? `after ${c.blockedBy.join(", ")} →` : "→"} {roleEmoji(data, c.next)} {c.next}
           </span>
         )}
         {c.flow && <span className="rounded bg-muted px-1.5 leading-5">{String(c.flow)}</span>}

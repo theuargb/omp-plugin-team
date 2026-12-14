@@ -93,8 +93,11 @@ function CardRow({
       {c.ownerPing && <span className="shrink-0 rounded bg-warn/15 px-1.5 text-[11px] leading-5 text-warn">waits on you</span>}
       {show("flow") && c.flow && <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground">{String(c.flow)}</span>}
       {show("next") && c.next && (
-        <span className="flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground" title={`next: ${c.next}`}>
-          <span className="text-muted-foreground/70">→</span>
+        <span
+          className="flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground"
+          title={c.blockedBy.length ? `next: ${c.next}, once ${c.blockedBy.join(", ")} clear` : `next: ${c.next}`}
+        >
+          <span className="text-muted-foreground/70">{c.blockedBy.length ? `after ${c.blockedBy.join(", ")} →` : "→"}</span>
           {roleEmoji(data, c.next)} {c.next}
         </span>
       )}

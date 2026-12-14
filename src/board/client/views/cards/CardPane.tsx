@@ -208,7 +208,10 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
           </DropdownMenu>
         </dd>
         <dt className="text-xs text-muted-foreground">Next</dt>
-        <dd className={prop}>{c.next ? role(c.next) : <span className="text-muted-foreground">nobody</span>}</dd>
+        <dd className={prop}>
+          {c.next ? role(c.next) : <span className="text-muted-foreground">nobody</span>}
+          {c.next && c.blockedBy.length > 0 && <span className="text-muted-foreground"> once {c.blockedBy.join(", ")} clear</span>}
+        </dd>
         {c.severity && (
           <>
             <dt className="text-xs text-muted-foreground">Severity</dt>

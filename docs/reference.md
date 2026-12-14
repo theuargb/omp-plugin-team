@@ -152,6 +152,7 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `create` | `{ by, status: [statuses], when? }` — who may file cards in which status |
 | `nextOwner` | first match wins: `{ status, when?, role: <role> \| "$assignee" \| "$filer", delivery?: "wake" \| "queue" }` |
 | `assigners` | roles that may set `assignee` on any card |
+| `dependsOn` | `{ clearedAt: [statuses] }`: a card whose `dependsOn` field (card ids) names a card not in one of these statuses waits. Its next role gets no wake-up and no `team_queue` entry until the last one clears, then is woken (`dependency cleared: <ids>`); the board shows `after <ids> →`. Ids must exist when set |
 | `verbs` | `VERB → { to?, from?, args?, description? }` for `team_send` |
 | `board` | `{ port?, tmuxSession?, columns?: [{ id, label, statuses: [status \| { status, when }], drop?: [{ status, when? }] }] }` |
 | `resources` | `name → { capacity? (1), scope?: "machine" (every team on this PC, default) \| "root", description? }` |

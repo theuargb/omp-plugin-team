@@ -40,6 +40,8 @@ import { describeCondition, matches } from "../workflow/conditions.ts";
 import {
   type CreateInput,
   nextOwner,
+  blockers,
+  checkDependsOn,
   parseRecipient,
   planComment,
   planCreate,
@@ -71,6 +73,8 @@ export interface BoardCard extends Card {
   drops: Record<string, string | null>;
   /** The last comment pings the owner. */
   ownerPing: boolean;
+  /** Unfinished `dependsOn` cards: `next` acts only once they clear. */
+  blockedBy: string[];
 }
 
 /** What `GET /api/board` returns: everything the board's Cards and Team tabs show. */
@@ -660,6 +664,7 @@ export class Hub {
       const prefix = resolvePrefix(config, actor, input.prefix);
       const id = await this.tracker.nextId(prefix);
       const card = planCreate(config, actor, input, id);
+      await this.checkDependencies(config, card);
       await this.tracker.write(card);
       this.record(config, actor, card, { op: "create", to: card.status, note: card.note });
       return card;
@@ -700,10 +705,17 @@ export class Hub {
         throw new HttpError(409, `team: ${card.id} changed since you read it (now ${card.status} by ${card.by} at ${card.at}); re-read and retry`);
       }
       const next = planUpdate(config, actor, card, set, unset, note);
+      if (set && "dependsOn" in set) await this.checkDependencies(config, next);
       await this.tracker.write(next);
       this.record(config, actor, next, { op: "update", fields: [...Object.keys(set ?? {}), ...(unset ?? [])], note });
       return next;
     });
+  }
+
+  private async checkDependencies(config: CompiledConfig, card: Card): Promise<void> {
+    if (!config.raw.dependsOn || card.dependsOn === undefined) return;
+    const ids = new Set((await this.tracker.list()).map((c) => c.id));
+    checkDependsOn(config, card, (id) => ids.has(id));
   }
 
   async getCard(id: string): Promise<Card> {
@@ -723,12 +735,14 @@ export class Hub {
     return { cards: all.slice(0, filter.limit ?? 50), total: all.length };
   }
 
-  /** Cards waiting on the session's role (and instance), oldest first, plus its undelivered inbox items. */
+  /** Cards waiting on the session's role (and instance) and on no unfinished dependency, oldest first, plus its undelivered inbox items. */
   async queue(key: string): Promise<{ cards: Card[]; pending: { kind: string; content: string }[] }> {
     const config = this.requireConfig();
     const session = this.sessions.get(key);
-    const cards = (await this.tracker.list()).filter((c) => {
-      if (nextOwner(config, c)?.role !== session.role) return false;
+    const all = await this.tracker.list();
+    const byId = new Map(all.map((c) => [c.id, c]));
+    const cards = all.filter((c) => {
+      if (nextOwner(config, c)?.role !== session.role || blockers(config, c, byId).length) return false;
       const n = c.actors?.[session.role];
       return n === undefined || n === session.instance || !this.sessions.instance(session.role, n);
     });
@@ -784,6 +798,7 @@ export class Hub {
       if (!(error instanceof TrackerError)) throw error;
       this.trackerError = error.message;
     }
+    const byId = new Map(cards.map((c) => [c.id, c]));
     const placed = cards.map((card) => {
       const column = config.columns.find((col) => col.statuses.some((e) => e.status === card.status && matches(config, e.when, card)));
       const drops: Record<string, string | null> = {};
@@ -798,6 +813,7 @@ export class Hub {
         column: column?.id ?? null,
         drops,
         ownerPing: !!last && last.by !== OWNER && Array.isArray(last.to) && last.to.includes(OWNER),
+        blockedBy: blockers(config, card, byId),
       };
     });
     const routed = new Set(config.raw.nextOwner.flatMap((rule) => (Array.isArray(rule.status) ? rule.status : [rule.status])));

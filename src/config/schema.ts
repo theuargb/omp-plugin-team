@@ -123,6 +123,8 @@ export const configSchema = z
         .strict(),
     ),
     assigners: z.array(roleName).optional(),
+    /** Cards list prerequisites in a `dependsOn` field (card ids); a card waits until each one reaches `clearedAt`. */
+    dependsOn: z.object({ clearedAt: z.array(statusId).min(1) }).strict().optional(),
     verbs: z
       .record(
         z.string().regex(/^[A-Z][A-Z-]*$/, "verbs are uppercase: ^[A-Z][A-Z-]*$"),

@@ -89,6 +89,9 @@
   // May set or clear `assignee` on any card (the filer and the owner always may).
   "assigners": ["director", "review"],
 
+  // A card with "dependsOn": ["T-0001"] waits until T-0001 reaches one of these; then its next role is woken.
+  "dependsOn": { "clearedAt": ["fixed", "accepting", "verified", "released", "wontfix", "superseded", "stale"] },
+
   // Typed message verbs for team_send.
   "verbs": {
     "REVIEW": { "to": ["review"], "from": ["implementer"], "args": "<slug>", "description": "a change is ready for review" },

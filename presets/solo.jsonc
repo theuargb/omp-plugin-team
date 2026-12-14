@@ -40,6 +40,9 @@
     { "status": "handed-off", "role": "review" }
   ],
 
+  // A card with "dependsOn": ["T-0001"] waits until T-0001 reaches one of these; then its next role is woken.
+  "dependsOn": { "clearedAt": ["fixed", "wontfix"] },
+
   "verbs": {
     "REVIEW": { "to": ["review"], "from": ["implementer"], "args": "<slug>", "description": "a change is ready for review" },
     "CHANGES": { "from": ["review"], "args": "<slug>", "description": "review sends the change back" },

@@ -102,6 +102,11 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
       "- Change the card status in the same turn as the message that announces it.",
       "- `[cards]` messages are wake-ups from the board; a message about a card you already got is the same task, not a second one.",
       "- `team_who` lists live sessions; `team_queue` lists the cards waiting on you.",
+      ...(config.raw.dependsOn
+        ? [
+            `- A card whose \`dependsOn\` (a list of card ids) names a card not yet ${config.raw.dependsOn.clearedAt.join("/")} waits: it is not in \`team_queue\` and wakes its next role when the last one clears. Set the order with \`dependsOn\`, not with messages.`,
+          ]
+        : []),
     ].join("\n"),
   );
 
