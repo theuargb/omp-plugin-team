@@ -1,0 +1,1073 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "JSON Schema for editor completion.",
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "tracker": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "fs"
+        },
+        "dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Card folder: one JSON file per card at <dir>/<status>/<id>.json."
+        }
+      },
+      "required": [
+        "kind",
+        "dir"
+      ],
+      "additionalProperties": false,
+      "description": "Where cards live."
+    },
+    "stateDir": {
+      "description": "Hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid). Default \".team\".",
+      "type": "string"
+    },
+    "handbook": {
+      "description": "Root-relative markdown file every role's contract includes after its own prompt: the team's shared process.",
+      "type": "string",
+      "minLength": 1
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]*$",
+            "description": "Uppercase tag the role signs with."
+          },
+          "emoji": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt": {
+            "description": "Root-relative markdown file: the role's own prompt.",
+            "type": "string"
+          },
+          "maxInstances": {
+            "description": "Sessions of the role that may run at once. Default 1.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          },
+          "description": {
+            "type": "string"
+          },
+          "worktree": {
+            "description": "Each instance works in its own persistent git worktree (`worktrees`).",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "Model every session of the role runs on (`provider/id` as `omp models` lists it).",
+            "type": "string",
+            "pattern": "^[^\\s/]+\\/\\S+$"
+          },
+          "effort": {
+            "description": "Thinking level every session of the role runs at.",
+            "type": "string",
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        },
+        "required": [
+          "tag",
+          "emoji"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Role name → role; \"owner\" is reserved for the human."
+    },
+    "prefixes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Z]+$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "description": "Card id prefix → the role that files such cards."
+    },
+    "statuses": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Card statuses, in order."
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "from": {
+            "anyOf": [
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z-]*$"
+                }
+              },
+              {
+                "type": "string",
+                "const": "*"
+              }
+            ],
+            "description": "Statuses, or \"*\" = any."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z-]*$"
+                }
+              },
+              {
+                "type": "string",
+                "const": "*"
+              }
+            ],
+            "description": "Statuses, or \"*\" = any."
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "description": "Card `flow` equals this; null = the card has no flow.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prefix": {
+                "description": "Card id prefix is one of these.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "own": {
+                "description": "The acting role filed the card (owns its prefix).",
+                "type": "boolean"
+              },
+              "assignedToMe": {
+                "description": "The card's `assignee` is the acting role.",
+                "type": "boolean"
+              },
+              "assignee": {
+                "description": "The card's `assignee` is one of these roles; null in the list = unassigned.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "Every key must hold."
+          }
+        },
+        "required": [
+          "by",
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Who may move cards from which status to which."
+    },
+    "create": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "status": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z-]*$"
+            }
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "description": "Card `flow` equals this; null = the card has no flow.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prefix": {
+                "description": "Card id prefix is one of these.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "own": {
+                "description": "The acting role filed the card (owns its prefix).",
+                "type": "boolean"
+              },
+              "assignedToMe": {
+                "description": "The card's `assignee` is the acting role.",
+                "type": "boolean"
+              },
+              "assignee": {
+                "description": "The card's `assignee` is one of these roles; null in the list = unassigned.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "Every key must hold."
+          }
+        },
+        "required": [
+          "by",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Who may file new cards, in which status."
+    },
+    "nextOwner": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z-]*$"
+              },
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z-]*$"
+                }
+              }
+            ]
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "description": "Card `flow` equals this; null = the card has no flow.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prefix": {
+                "description": "Card id prefix is one of these.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "own": {
+                "description": "The acting role filed the card (owns its prefix).",
+                "type": "boolean"
+              },
+              "assignedToMe": {
+                "description": "The card's `assignee` is the acting role.",
+                "type": "boolean"
+              },
+              "assignee": {
+                "description": "The card's `assignee` is one of these roles; null in the list = unassigned.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "Every key must hold."
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              {
+                "type": "string",
+                "const": "$assignee"
+              },
+              {
+                "type": "string",
+                "const": "$filer"
+              }
+            ],
+            "description": "$assignee: the card's assignee; $filer: the role owning the card's prefix."
+          },
+          "delivery": {
+            "description": "\"wake\" starts a turn (default); \"queue\" waits for the role's next run.",
+            "type": "string",
+            "enum": [
+              "wake",
+              "queue"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "role"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Which role acts next on a card; the first matching rule wins."
+    },
+    "assigners": {
+      "description": "Roles that may set or clear `assignee` on any card (the filer and the owner always may).",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    },
+    "dependsOn": {
+      "description": "Cards list prerequisites in a `dependsOn` field (card ids); a card waits, unannounced, until each reaches `clearedAt`, then its next role is woken.",
+      "type": "object",
+      "properties": {
+        "clearedAt": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          },
+          "description": "Statuses in which a card no longer holds back the cards depending on it."
+        }
+      },
+      "required": [
+        "clearedAt"
+      ],
+      "additionalProperties": false
+    },
+    "verbs": {
+      "description": "Typed message verbs for team_send.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "description": "Roles it may be sent to; absent = any.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "from": {
+            "description": "Roles that may send it; absent = any.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "args": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "resources": {
+      "description": "Named locks bash commands run under (policy `lock`).",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9:-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "capacity": {
+            "description": "Commands that may hold it at once. Default 1.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "scope": {
+            "description": "machine: shared by every team on this PC (default); root: this team only.",
+            "type": "string",
+            "enum": [
+              "machine",
+              "root"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "policy": {
+      "description": "Bash command rules; per command segment the first matching rule applies.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "type": "string",
+            "minLength": 1,
+            "description": "JS regex source tested against one normalized command segment."
+          },
+          "unless": {
+            "description": "Regex; the rule is skipped when it matches the segment.",
+            "type": "string",
+            "minLength": 1
+          },
+          "allow": {
+            "description": "Roles that may run it (\"owner\" allowed); absent = everyone; [] = nobody.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "mainOnly": {
+            "description": "Subagents may not run it.",
+            "type": "boolean"
+          },
+          "lock": {
+            "description": "Resource the command runs under.",
+            "type": "string"
+          },
+          "description": {
+            "description": "Human text for the contract.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Block message.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "match"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "ownerPolicy": {
+      "description": "Sessions bound to no role (the owner's): \"allow\" = never blocked (locks still apply); \"enforce\" = rules apply as role \"owner\".",
+      "type": "string",
+      "enum": [
+        "allow",
+        "enforce"
+      ]
+    },
+    "worktrees": {
+      "description": "Per-role git worktrees (roles with `worktree: true`).",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "Default `../<root name>-worktrees`, relative to the root.",
+          "type": "string",
+          "minLength": 1
+        },
+        "base": {
+          "description": "Branch new `team/<slot>` branches start from. Default: the main checkout's current branch.",
+          "type": "string",
+          "minLength": 1
+        },
+        "setup": {
+          "description": "Shell command run in a worktree after creation and whenever `setupWhen` files change.",
+          "type": "string",
+          "minLength": 1
+        },
+        "setupWhen": {
+          "description": "Worktree-relative files; `setup` re-runs when they or `setup` change.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "setupLock": {
+          "description": "Resource held while `setup` runs.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "environments": {
+      "description": "Services and tasks the hub runs for the team (dev stands, stacks, clusters).",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Shown in the contract, board and results.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Shown in the contract, board and results; `${slot}`, `${port:N}` … expand.",
+            "type": "string"
+          },
+          "copies": {
+            "description": "shared: one copy serving any checkout; per-worktree: one copy per worktree slot plus `@main`. Default shared.",
+            "type": "string",
+            "enum": [
+              "shared",
+              "per-worktree"
+            ]
+          },
+          "cwd": {
+            "description": "Checkout-relative working directory of every command. Default \".\".",
+            "type": "string"
+          },
+          "env": {
+            "description": "NAME → value (templated) added to every command.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "services": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Shell command; must stay in the foreground (the service lives while it runs), unless `detached`."
+                },
+                "ready": {
+                  "description": "Readiness probe; exit 0 = ready. Absent: ready once started.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "readyTimeout": {
+                  "description": "\"<n>s|m|h\". Default \"10m\".",
+                  "type": "string",
+                  "pattern": "^\\d+[smh]$"
+                },
+                "stop": {
+                  "description": "Runs before the process group gets SIGTERM (then SIGKILL after 30 s).",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "detached": {
+                  "description": "`start` daemonizes and exits 0 (e.g. `docker compose up -d`); needs `check` and `stop`.",
+                  "type": "boolean"
+                },
+                "check": {
+                  "description": "Liveness probe of a detached service, run every 30 s; non-zero = unexpected exit.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "dependsOn": {
+                  "description": "Service names; started first, stopped last.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                  }
+                },
+                "startLock": {
+                  "description": "Resource held from spawn until ready or failed.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "start"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Service name → service; at least one."
+          },
+          "tasks": {
+            "description": "Task name → task.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Shell command."
+                },
+                "dependsOn": {
+                  "description": "Task names, run first; the first failure stops the run.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                  }
+                },
+                "services": {
+                  "description": "What happens to the copy's services: keep (default), stop before, stop before and start after success, or start = make the copy serve the requester's checkout first (switching it when it serves another), then keep them.",
+                  "type": "string",
+                  "enum": [
+                    "keep",
+                    "stop",
+                    "restart",
+                    "start"
+                  ]
+                },
+                "lock": {
+                  "description": "Resource held while the command runs.",
+                  "type": "string"
+                },
+                "timeout": {
+                  "description": "\"<n>s|m|h\". Default \"1h\".",
+                  "type": "string",
+                  "pattern": "^\\d+[smh]$"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "access": {
+            "description": "Roles allowed per action (start, stop, restart, hold, run, run:<task>); absent key = everyone. The owner may always act.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^(start|stop|restart|hold|run|run:[a-z][a-z0-9-]*)$"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            }
+          },
+          "holdMinutes": {
+            "description": "A hold lapses after this. Default 240.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          }
+        },
+        "required": [
+          "services"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reports": {
+      "description": "Run logs shown on the board's Reports tab.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "allure-history"
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "title",
+              "kind",
+              "file"
+            ],
+            "additionalProperties": false,
+            "description": "JSONL Allure run log: counts and failing tests per run."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "files"
+              },
+              "dir": {
+                "type": "string",
+                "minLength": 1
+              },
+              "glob": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "title",
+              "kind",
+              "dir"
+            ],
+            "additionalProperties": false,
+            "description": "A folder of report files (markdown, logs, JSON, images), newest first; `glob` narrows it (default every file)."
+          }
+        ]
+      }
+    },
+    "schedules": {
+      "description": "Role runs the hub starts on a cron: a wake-up envelope in the role's session (started when stopped, per whenStopped).",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "cron": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Five fields, local time: minute hour day month weekday."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "whenStopped": {
+            "description": "No live session of the role at fire time: \"start\" opens one (needs tmux) and hands it the run, \"skip\" records a skipped run. Default \"start\".",
+            "type": "string",
+            "enum": [
+              "start",
+              "skip"
+            ]
+          },
+          "catchUp": {
+            "description": "A fire missed while no hub ran runs once when the hub is back. Default true.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role",
+          "cron",
+          "prompt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "notify": {
+      "description": "How the owner is told about pings, failed scheduled runs and stuck sessions.",
+      "type": "object",
+      "properties": {
+        "desktop": {
+          "description": "notify-send desktop notifications. Default true.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "Shell command run per notice with OMP_TEAM_NOTICE_KIND / _TITLE / _TEXT in its env.",
+          "type": "string",
+          "minLength": 1
+        },
+        "stuckMinutes": {
+          "description": "Notify when a role session stays busy this long. Absent = off.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "board": {
+      "description": "The owner's board.",
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "127.0.0.1 port of the board; 0 = any free port. Default 7420 (falls back to any free port).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "tmuxSession": {
+          "description": "tmux session the board's Start buttons open role sessions in. Default \"team\".",
+          "type": "string",
+          "pattern": "^[\\w.-]+$"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "statuses": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z-]*$"
+                        },
+                        "when": {
+                          "type": "object",
+                          "properties": {
+                            "flow": {
+                              "description": "Card `flow` equals this; null = the card has no flow.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "prefix": {
+                              "description": "Card id prefix is one of these.",
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "own": {
+                              "description": "The acting role filed the card (owns its prefix).",
+                              "type": "boolean"
+                            },
+                            "assignedToMe": {
+                              "description": "The card's `assignee` is the acting role.",
+                              "type": "boolean"
+                            },
+                            "assignee": {
+                              "description": "The card's `assignee` is one of these roles; null in the list = unassigned.",
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "additionalProperties": false,
+                          "description": "Every key must hold."
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "when"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "description": "Statuses placed in this column; an object entry places the status only when `when` matches."
+              },
+              "drop": {
+                "description": "Status a drop writes: the first entry whose `when` matches; default: the first matching `statuses` entry.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z-]*$"
+                    },
+                    "when": {
+                      "type": "object",
+                      "properties": {
+                        "flow": {
+                          "description": "Card `flow` equals this; null = the card has no flow.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "prefix": {
+                          "description": "Card id prefix is one of these.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "own": {
+                          "description": "The acting role filed the card (owns its prefix).",
+                          "type": "boolean"
+                        },
+                        "assignedToMe": {
+                          "description": "The card's `assignee` is the acting role.",
+                          "type": "boolean"
+                        },
+                        "assignee": {
+                          "description": "The card's `assignee` is one of these roles; null in the list = unassigned.",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false,
+                      "description": "Every key must hold."
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "statuses"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "tracker",
+    "roles",
+    "prefixes",
+    "statuses",
+    "transitions",
+    "create",
+    "nextOwner"
+  ],
+  "additionalProperties": false,
+  "title": "omp-team config (.agents/team.jsonc)"
+}

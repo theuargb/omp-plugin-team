@@ -13,6 +13,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
+    "schema": "bun scripts/json-schema.ts",
     "test": "bun test"
   },
   "dependencies": {

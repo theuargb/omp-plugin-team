@@ -140,6 +140,9 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 
 ## Config (`.agents/team.jsonc`)
 
+Editor completion: `"$schema": "file:///<plugin dir>/schema/team.schema.json"` as the first key. The file is generated
+from `src/config/schema.ts`; after changing that, run `bun run schema` (a test fails while it is stale).
+
 | key | meaning |
 |---|---|
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |

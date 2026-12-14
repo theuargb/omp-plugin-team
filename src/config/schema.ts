@@ -8,18 +8,14 @@ const statusId = z.string().regex(/^[a-z][a-z-]*$/, "status ids are lowercase: ^
 
 export const conditionSchema = z
   .object({
-    /** Card `flow` equals this; `null` = the card has no flow. */
-    flow: z.string().nullable().optional(),
-    /** Card id prefix is one of these. */
-    prefix: z.array(z.string()).optional(),
-    /** The acting role filed the card (owns its prefix). */
-    own: z.boolean().optional(),
-    /** The card's `assignee` is the acting role. */
-    assignedToMe: z.boolean().optional(),
-    /** The card's `assignee` is one of these roles; `null` in the list = unassigned. */
-    assignee: z.array(z.string().nullable()).min(1).optional(),
+    flow: z.string().nullable().optional().describe("Card `flow` equals this; null = the card has no flow."),
+    prefix: z.array(z.string()).optional().describe("Card id prefix is one of these."),
+    own: z.boolean().optional().describe("The acting role filed the card (owns its prefix)."),
+    assignedToMe: z.boolean().optional().describe("The card's `assignee` is the acting role."),
+    assignee: z.array(z.string().nullable()).min(1).optional().describe("The card's `assignee` is one of these roles; null in the list = unassigned."),
   })
-  .strict();
+  .strict()
+  .describe("Every key must hold.");
 
 const statusList = z.union([z.array(statusId).min(1), z.literal("*")]);
 
@@ -29,236 +25,258 @@ const envName = z.string().regex(/^[a-z][a-z0-9-]*$/, "environment, service and 
 const serviceSchema = z
   .object({
     description: z.string().optional(),
-    /** Must stay in the foreground (the service lives while it runs), unless `detached`. */
-    start: z.string().min(1),
-    /** Readiness probe; exit 0 = ready. Absent: ready once started. */
-    ready: z.string().min(1).optional(),
-    /** Default "10m". */
-    readyTimeout: duration.optional(),
-    /** Runs before the process group gets SIGTERM. */
-    stop: z.string().min(1).optional(),
-    /** `start` daemonizes and exits 0 (e.g. `docker compose up -d`); `check` tells whether it still runs. */
-    detached: z.boolean().optional(),
-    check: z.string().min(1).optional(),
-    dependsOn: z.array(envName).optional(),
-    /** Resource held from spawn until ready or failed. */
-    startLock: z.string().optional(),
+    start: z.string().min(1).describe("Shell command; must stay in the foreground (the service lives while it runs), unless `detached`."),
+    ready: z.string().min(1).optional().describe("Readiness probe; exit 0 = ready. Absent: ready once started."),
+    readyTimeout: duration.optional().describe('"<n>s|m|h". Default "10m".'),
+    stop: z.string().min(1).optional().describe("Runs before the process group gets SIGTERM (then SIGKILL after 30 s)."),
+    detached: z.boolean().optional().describe("`start` daemonizes and exits 0 (e.g. `docker compose up -d`); needs `check` and `stop`."),
+    check: z.string().min(1).optional().describe("Liveness probe of a detached service, run every 30 s; non-zero = unexpected exit."),
+    dependsOn: z.array(envName).optional().describe("Service names; started first, stopped last."),
+    startLock: z.string().optional().describe("Resource held from spawn until ready or failed."),
   })
   .strict();
 
 const taskSchema = z
   .object({
     description: z.string().optional(),
-    command: z.string().min(1),
-    dependsOn: z.array(envName).optional(),
-    /**
-     * What happens to the copy's services: keep (default), stop before, stop before and start after success, or
-     * start = make the copy serve the requester's checkout first (switching it when it serves another), then keep them.
-     */
-    services: z.enum(["keep", "stop", "restart", "start"]).optional(),
-    lock: z.string().optional(),
-    /** Default "1h". */
-    timeout: duration.optional(),
+    command: z.string().min(1).describe("Shell command."),
+    dependsOn: z.array(envName).optional().describe("Task names, run first; the first failure stops the run."),
+    services: z
+      .enum(["keep", "stop", "restart", "start"])
+      .optional()
+      .describe(
+        "What happens to the copy's services: keep (default), stop before, stop before and start after success, or start = make the copy serve the requester's checkout first (switching it when it serves another), then keep them.",
+      ),
+    lock: z.string().optional().describe("Resource held while the command runs."),
+    timeout: duration.optional().describe('"<n>s|m|h". Default "1h".'),
   })
   .strict();
 
 const envSchema = z
   .object({
-    description: z.string().optional(),
-    /** Shown in the contract, board and results; `${slot}`, `${port:N}` … expand. */
-    url: z.string().optional(),
-    /** shared: one copy serving any checkout; per-worktree: one copy per worktree slot plus `@main`. Default shared. */
-    copies: z.enum(["shared", "per-worktree"]).optional(),
-    /** Checkout-relative working directory of every command. Default ".". */
-    cwd: z.string().optional(),
-    env: z.record(z.string(), z.string()).optional(),
-    services: z.record(envName, serviceSchema),
-    tasks: z.record(envName, taskSchema).optional(),
-    /** Roles allowed per action (start, stop, restart, hold, run, run:<task>); absent key = everyone. */
-    access: z.record(z.string().regex(/^(start|stop|restart|hold|run|run:[a-z][a-z0-9-]*)$/, "access keys: start|stop|restart|hold|run|run:<task>"), z.array(roleName)).optional(),
-    /** A hold lapses after this. Default 240. */
-    holdMinutes: z.number().int().min(1).max(1440).optional(),
+    description: z.string().optional().describe("Shown in the contract, board and results."),
+    url: z.string().optional().describe("Shown in the contract, board and results; `${slot}`, `${port:N}` … expand."),
+    copies: z
+      .enum(["shared", "per-worktree"])
+      .optional()
+      .describe("shared: one copy serving any checkout; per-worktree: one copy per worktree slot plus `@main`. Default shared."),
+    cwd: z.string().optional().describe('Checkout-relative working directory of every command. Default ".".'),
+    env: z.record(z.string(), z.string()).optional().describe("NAME → value (templated) added to every command."),
+    services: z.record(envName, serviceSchema).describe("Service name → service; at least one."),
+    tasks: z.record(envName, taskSchema).optional().describe("Task name → task."),
+    access: z
+      .record(z.string().regex(/^(start|stop|restart|hold|run|run:[a-z][a-z0-9-]*)$/, "access keys: start|stop|restart|hold|run|run:<task>"), z.array(roleName))
+      .optional()
+      .describe("Roles allowed per action (start, stop, restart, hold, run, run:<task>); absent key = everyone. The owner may always act."),
+    holdMinutes: z.number().int().min(1).max(1440).optional().describe("A hold lapses after this. Default 240."),
   })
   .strict();
 
 export const configSchema = z
   .object({
-    $schema: z.string().optional(),
+    $schema: z.string().optional().describe("JSON Schema for editor completion."),
     version: z.literal(1),
-    tracker: z.object({ kind: z.literal("fs"), dir: z.string().min(1) }).strict(),
-    stateDir: z.string().optional(),
-    handbook: z.string().min(1).optional(),
-    roles: z.record(
-      roleName,
-      z
-        .object({
-          tag: z.string().regex(/^[A-Z][A-Z0-9]*$/, "tags are uppercase: ^[A-Z][A-Z0-9]*$"),
-          emoji: z.string().min(1),
-          prompt: z.string().optional(),
-          maxInstances: z.number().int().min(1).max(9).optional(),
-          description: z.string().optional(),
-          /** Each instance works in its own persistent git worktree (`worktrees`). */
-          worktree: z.boolean().optional(),
-          /** Model every session of the role runs on (`provider/id` as `omp models` lists it). */
-          model: z.string().regex(/^[^\s/]+\/\S+$/, "model: <provider>/<id> as listed by omp models").optional(),
-          /** Thinking level every session of the role runs at. */
-          effort: z.enum(EFFORTS).optional(),
-        })
-        .strict(),
-    ),
-    prefixes: z.record(z.string().regex(/^[A-Z]+$/, "prefixes are uppercase letters"), roleName),
-    statuses: z.array(z.object({ id: statusId, description: z.string().optional() }).strict()).min(1),
-    transitions: z.array(
-      z.object({ by: z.array(roleName).min(1), from: statusList, to: statusList, when: conditionSchema.optional() }).strict(),
-    ),
-    create: z.array(z.object({ by: z.array(roleName).min(1), status: z.array(statusId).min(1), when: conditionSchema.optional() }).strict()),
-    nextOwner: z.array(
-      z
-        .object({
-          status: z.union([statusId, z.array(statusId).min(1)]),
-          when: conditionSchema.optional(),
-          role: z.union([roleName, z.literal("$assignee"), z.literal("$filer")]),
-          delivery: z.enum(["wake", "queue"]).optional(),
-        })
-        .strict(),
-    ),
-    assigners: z.array(roleName).optional(),
-    /** Cards list prerequisites in a `dependsOn` field (card ids); a card waits until each one reaches `clearedAt`. */
-    dependsOn: z.object({ clearedAt: z.array(statusId).min(1) }).strict().optional(),
+    tracker: z
+      .object({ kind: z.literal("fs"), dir: z.string().min(1).describe("Card folder: one JSON file per card at <dir>/<status>/<id>.json.") })
+      .strict()
+      .describe("Where cards live."),
+    stateDir: z.string().optional().describe('Hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid). Default ".team".'),
+    handbook: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Root-relative markdown file every role's contract includes after its own prompt: the team's shared process."),
+    roles: z
+      .record(
+        roleName,
+        z
+          .object({
+            tag: z.string().regex(/^[A-Z][A-Z0-9]*$/, "tags are uppercase: ^[A-Z][A-Z0-9]*$").describe("Uppercase tag the role signs with."),
+            emoji: z.string().min(1),
+            prompt: z.string().optional().describe("Root-relative markdown file: the role's own prompt."),
+            maxInstances: z.number().int().min(1).max(9).optional().describe("Sessions of the role that may run at once. Default 1."),
+            description: z.string().optional(),
+            worktree: z.boolean().optional().describe("Each instance works in its own persistent git worktree (`worktrees`)."),
+            model: z
+              .string()
+              .regex(/^[^\s/]+\/\S+$/, "model: <provider>/<id> as listed by omp models")
+              .optional()
+              .describe("Model every session of the role runs on (`provider/id` as `omp models` lists it)."),
+            effort: z.enum(EFFORTS).optional().describe("Thinking level every session of the role runs at."),
+          })
+          .strict(),
+      )
+      .describe('Role name → role; "owner" is reserved for the human.'),
+    prefixes: z.record(z.string().regex(/^[A-Z]+$/, "prefixes are uppercase letters"), roleName).describe("Card id prefix → the role that files such cards."),
+    statuses: z.array(z.object({ id: statusId, description: z.string().optional() }).strict()).min(1).describe("Card statuses, in order."),
+    transitions: z
+      .array(
+        z
+          .object({
+            by: z.array(roleName).min(1),
+            from: statusList.describe('Statuses, or "*" = any.'),
+            to: statusList.describe('Statuses, or "*" = any.'),
+            when: conditionSchema.optional(),
+          })
+          .strict(),
+      )
+      .describe("Who may move cards from which status to which."),
+    create: z
+      .array(z.object({ by: z.array(roleName).min(1), status: z.array(statusId).min(1), when: conditionSchema.optional() }).strict())
+      .describe("Who may file new cards, in which status."),
+    nextOwner: z
+      .array(
+        z
+          .object({
+            status: z.union([statusId, z.array(statusId).min(1)]),
+            when: conditionSchema.optional(),
+            role: z
+              .union([roleName, z.literal("$assignee"), z.literal("$filer")])
+              .describe("$assignee: the card's assignee; $filer: the role owning the card's prefix."),
+            delivery: z.enum(["wake", "queue"]).optional().describe('"wake" starts a turn (default); "queue" waits for the role\'s next run.'),
+          })
+          .strict(),
+      )
+      .describe("Which role acts next on a card; the first matching rule wins."),
+    assigners: z.array(roleName).optional().describe("Roles that may set or clear `assignee` on any card (the filer and the owner always may)."),
+    dependsOn: z
+      .object({ clearedAt: z.array(statusId).min(1).describe("Statuses in which a card no longer holds back the cards depending on it.") })
+      .strict()
+      .optional()
+      .describe("Cards list prerequisites in a `dependsOn` field (card ids); a card waits, unannounced, until each reaches `clearedAt`, then its next role is woken."),
     verbs: z
       .record(
         z.string().regex(/^[A-Z][A-Z-]*$/, "verbs are uppercase: ^[A-Z][A-Z-]*$"),
         z
           .object({
-            to: z.array(roleName).optional(),
-            from: z.array(roleName).optional(),
+            to: z.array(roleName).optional().describe("Roles it may be sent to; absent = any."),
+            from: z.array(roleName).optional().describe("Roles that may send it; absent = any."),
             args: z.string().optional(),
             description: z.string().optional(),
           })
           .strict(),
       )
-      .optional(),
-    /** Named locks bash commands run under (policy `lock`). */
+      .optional()
+      .describe("Typed message verbs for team_send."),
     resources: z
       .record(
         z.string().regex(/^[a-z][a-z0-9:-]*$/, "resource names: ^[a-z][a-z0-9:-]*$"),
         z
           .object({
-            /** Commands that may hold it at once. Default 1. */
-            capacity: z.number().int().min(1).max(16).optional(),
-            /** `machine`: shared by every team on this PC (default); `root`: this team only. */
-            scope: z.enum(["machine", "root"]).optional(),
+            capacity: z.number().int().min(1).max(16).optional().describe("Commands that may hold it at once. Default 1."),
+            scope: z.enum(["machine", "root"]).optional().describe("machine: shared by every team on this PC (default); root: this team only."),
             description: z.string().optional(),
           })
           .strict(),
       )
-      .optional(),
-    /** Bash command rules; per command segment the first matching rule applies. */
+      .optional()
+      .describe("Named locks bash commands run under (policy `lock`)."),
     policy: z
       .array(
         z
           .object({
-            /** JS regex source tested against one normalized command segment. */
-            match: z.string().min(1),
-            /** Regex; the rule is skipped when it matches the segment. */
-            unless: z.string().min(1).optional(),
-            /** Roles that may run it ("owner" allowed); absent = everyone; [] = nobody. */
-            allow: z.array(roleName).optional(),
-            /** Subagents may not run it. */
-            mainOnly: z.boolean().optional(),
-            /** Resource the command runs under. */
-            lock: z.string().optional(),
-            /** Human text for the contract. */
-            description: z.string().optional(),
-            /** Block message. */
-            reason: z.string().optional(),
+            match: z.string().min(1).describe("JS regex source tested against one normalized command segment."),
+            unless: z.string().min(1).optional().describe("Regex; the rule is skipped when it matches the segment."),
+            allow: z.array(roleName).optional().describe('Roles that may run it ("owner" allowed); absent = everyone; [] = nobody.'),
+            mainOnly: z.boolean().optional().describe("Subagents may not run it."),
+            lock: z.string().optional().describe("Resource the command runs under."),
+            description: z.string().optional().describe("Human text for the contract."),
+            reason: z.string().optional().describe("Block message."),
           })
           .strict(),
       )
-      .optional(),
-    /** Sessions bound to no role (the owner's): `allow` = never blocked (locks still apply); `enforce` = rules apply as role "owner". */
-    ownerPolicy: z.enum(["allow", "enforce"]).optional(),
-    /** Per-role git worktrees (roles with `worktree: true`). */
+      .optional()
+      .describe("Bash command rules; per command segment the first matching rule applies."),
+    ownerPolicy: z
+      .enum(["allow", "enforce"])
+      .optional()
+      .describe('Sessions bound to no role (the owner\'s): "allow" = never blocked (locks still apply); "enforce" = rules apply as role "owner".'),
     worktrees: z
       .object({
-        /** Default `../<root name>-worktrees`, relative to the root. */
-        dir: z.string().min(1).optional(),
-        /** Branch new `team/<slot>` branches start from. Default: the main checkout's current branch. */
-        base: z.string().min(1).optional(),
-        /** Shell command run in a worktree after creation and whenever `setupWhen` files change. */
-        setup: z.string().min(1).optional(),
-        setupWhen: z.array(z.string().min(1)).optional(),
-        setupLock: z.string().optional(),
+        dir: z.string().min(1).optional().describe("Default `../<root name>-worktrees`, relative to the root."),
+        base: z.string().min(1).optional().describe("Branch new `team/<slot>` branches start from. Default: the main checkout's current branch."),
+        setup: z.string().min(1).optional().describe("Shell command run in a worktree after creation and whenever `setupWhen` files change."),
+        setupWhen: z.array(z.string().min(1)).optional().describe("Worktree-relative files; `setup` re-runs when they or `setup` change."),
+        setupLock: z.string().optional().describe("Resource held while `setup` runs."),
       })
       .strict()
-      .optional(),
-    /** Services and tasks the hub runs for the team (dev stands, stacks, clusters). */
-    environments: z.record(envName, envSchema).optional(),
-    /** Run logs shown on the board's Reports tab. */
+      .optional()
+      .describe("Per-role git worktrees (roles with `worktree: true`)."),
+    environments: z.record(envName, envSchema).optional().describe("Services and tasks the hub runs for the team (dev stands, stacks, clusters)."),
     reports: z
       .record(
         z.string().regex(/^[a-z][a-z0-9-]*$/, "report ids: ^[a-z][a-z0-9-]*$"),
         z.discriminatedUnion("kind", [
-          z.object({ title: z.string().min(1), kind: z.literal("allure-history"), file: z.string().min(1) }).strict(),
-          /** A folder of report files (markdown, logs, JSON, images), newest first; `glob` narrows it (default every file). */
-          z.object({ title: z.string().min(1), kind: z.literal("files"), dir: z.string().min(1), glob: z.string().min(1).optional() }).strict(),
+          z
+            .object({ title: z.string().min(1), kind: z.literal("allure-history"), file: z.string().min(1) })
+            .strict()
+            .describe("JSONL Allure run log: counts and failing tests per run."),
+          z
+            .object({ title: z.string().min(1), kind: z.literal("files"), dir: z.string().min(1), glob: z.string().min(1).optional() })
+            .strict()
+            .describe("A folder of report files (markdown, logs, JSON, images), newest first; `glob` narrows it (default every file)."),
         ]),
       )
-      .optional(),
-    /** Role runs the hub starts on a cron: a wake-up envelope in the role's session (started when stopped, per whenStopped). */
+      .optional()
+      .describe("Run logs shown on the board's Reports tab."),
     schedules: z
       .record(
         z.string().regex(/^[a-z][a-z0-9-]*$/, "schedule ids: ^[a-z][a-z0-9-]*$"),
         z
           .object({
             role: roleName,
-            /** Five fields, local time: minute hour day month weekday. */
-            cron: z.string().min(1),
+            cron: z.string().min(1).describe("Five fields, local time: minute hour day month weekday."),
             prompt: z.string().min(1),
-            /** No live session of the role at fire time: "start" opens one (like the board's Start; needs tmux) and hands it the run, "skip" records a skipped run. Default "start". */
-            whenStopped: z.enum(["start", "skip"]).optional(),
-            /** A fire missed while no hub ran runs once when the hub is back. Default true. */
-            catchUp: z.boolean().optional(),
+            whenStopped: z
+              .enum(["start", "skip"])
+              .optional()
+              .describe('No live session of the role at fire time: "start" opens one (needs tmux) and hands it the run, "skip" records a skipped run. Default "start".'),
+            catchUp: z.boolean().optional().describe("A fire missed while no hub ran runs once when the hub is back. Default true."),
             enabled: z.boolean().optional(),
           })
           .strict(),
       )
-      .optional(),
-    /** How the owner is told about pings, failed scheduled runs and stuck sessions. */
+      .optional()
+      .describe("Role runs the hub starts on a cron: a wake-up envelope in the role's session (started when stopped, per whenStopped)."),
     notify: z
       .object({
-        /** notify-send desktop notifications. Default true. */
-        desktop: z.boolean().optional(),
-        /** Shell command run per notice with OMP_TEAM_NOTICE_KIND / _TITLE / _TEXT in its env. */
-        command: z.string().min(1).optional(),
-        /** Notify when a role session stays busy this long. Absent = off. */
-        stuckMinutes: z.number().int().min(1).optional(),
+        desktop: z.boolean().optional().describe("notify-send desktop notifications. Default true."),
+        command: z.string().min(1).optional().describe("Shell command run per notice with OMP_TEAM_NOTICE_KIND / _TITLE / _TEXT in its env."),
+        stuckMinutes: z.number().int().min(1).optional().describe("Notify when a role session stays busy this long. Absent = off."),
       })
       .strict()
-      .optional(),
+      .optional()
+      .describe("How the owner is told about pings, failed scheduled runs and stuck sessions."),
     board: z
       .object({
-        /** 127.0.0.1 port of the board; 0 = any free port. Default 7420 (falls back to any free port). */
-        port: z.number().int().min(0).max(65535).optional(),
-        /** tmux session the board's Start buttons open role sessions in. Default "team". */
-        tmuxSession: z.string().regex(/^[\w.-]+$/, "tmux session names: ^[\\w.-]+$").optional(),
+        port: z.number().int().min(0).max(65535).optional().describe("127.0.0.1 port of the board; 0 = any free port. Default 7420 (falls back to any free port)."),
+        tmuxSession: z
+          .string()
+          .regex(/^[\w.-]+$/, "tmux session names: ^[\\w.-]+$")
+          .optional()
+          .describe('tmux session the board\'s Start buttons open role sessions in. Default "team".'),
         columns: z
           .array(
             z
               .object({
                 id: z.string().min(1),
                 label: z.string().min(1),
-                /** Statuses placed in this column; an object entry places the status only when `when` matches. */
-                statuses: z.array(z.union([statusId, z.object({ status: statusId, when: conditionSchema }).strict()])).min(1),
-                /** Status a drop writes: the first entry whose `when` matches; default: the first matching `statuses` entry. */
-                drop: z.array(z.object({ status: statusId, when: conditionSchema.optional() }).strict()).optional(),
+                statuses: z
+                  .array(z.union([statusId, z.object({ status: statusId, when: conditionSchema }).strict()]))
+                  .min(1)
+                  .describe("Statuses placed in this column; an object entry places the status only when `when` matches."),
+                drop: z
+                  .array(z.object({ status: statusId, when: conditionSchema.optional() }).strict())
+                  .optional()
+                  .describe("Status a drop writes: the first entry whose `when` matches; default: the first matching `statuses` entry."),
               })
               .strict(),
           )
           .optional(),
       })
       .strict()
-      .optional(),
+      .optional()
+      .describe("The owner's board."),
   })
   .strict();
 
