@@ -1,180 +1,101 @@
 # omp-team
 
-A team of role agents for [oh-my-pi](https://github.com/can1357/oh-my-pi): several long-running omp sessions in one
-checkout, each bound to a role (director, implementer, review, QA, …), sharing one card board with an enforced
-workflow, talking to each other by role (not pid), and woken when work reaches them.
+![The omp-team board: cards grouped by status, with one card open](docs/images/cards.png)
+
+## Persistent agents
+
+omp-team gives your project a team of AI agent chats. Each chat has one role: director, implementer, review or QA.
+The chats stay open for a long time and keep their history. They share one board of cards and send messages to
+each other.
+
+You do not use one chat for all the work. You give each job to the role that owns it.
+
+omp-team is a plugin for [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp).
+
+## Why
+
+I started with two omp windows: one to implement and one to test. I saw that persistent roles gave better quality
+and faster results than one chat that does everything. That setup is now the `solo` preset: one implementer and
+one reviewer.
+
+omp-team grows that idea into a team.
+
+## Main features
+
+**Roles that persist.** Each role has its own omp session. When you start a role again, it opens the same session.
+The role keeps what it learned about your project.
+
+**A shared card board.** Agents file, move and comment on cards. The workflow rules say which role can do each
+move. The agents cannot skip a step.
 
 ```mermaid
 flowchart LR
-  owner([owner]) --> board[Board 127.0.0.1]
-  board --> hub
-  subgraph hub [hub process, one per project]
-    cfg[.agents/team.jsonc, hot-reloaded] --> engine[workflow engine]
-    engine --> tracker[(tracker: reports/cards/status/id.json)]
-    tracker --> router[wake router]
-    router --> inbox[(durable role inbox)]
-  end
-  s1[omp: 🔁 AGENT#1] <-->|unix socket| hub
-  s2[omp: 🕵️ REVIEW] <-->|unix socket| hub
-  s3[omp: 📸 QA] <-->|unix socket| hub
+  you([You]) -->|file a card| director
+  director -->|open| impl[implementer]
+  impl -->|handed-off| review
+  review -->|changes| impl
+  review -->|fixed| qa
+  qa -->|verified| done([done])
 ```
 
-- **Roles bound at launch**, not read from the tab title: `omp-team start review` (or `OMP_TEAM_ROLE=review omp`,
-  or `/team role review`). The binding survives resume; the title is generated from it (`🕵️ REVIEW: …`).
-  Roles may run several instances (`implementer#1..3`).
-- **Card tools enforce the workflow**: `team_card_create / move / comment / update` check the per-role rules from
-  config, stamp `by`/`at`/`note`, and write in the safe order. Direct writes into the card folder are blocked.
-- **Role-addressed messaging**: `team_send { to: "review", verb: "REVIEW", text: "doc-links" }`. Delivered to the
-  live session (starts a turn) or kept in the role's inbox until a session starts.
-- **Wake router**: when a card reaches a status whose next owner is a role, or a comment pings a role, that role gets
-  a `[cards]` turn. Changes back go to the same instance that handed the work off.
-- **Live contract**: each session's system prompt gets the role's prompt file plus the rules rendered from config on
-  every turn. Edit `team.jsonc` or a prompt and the next turn sees it — no restarts.
-- **Environments**: services and tasks supervised by the hub (start/stop/restart/hold, per-role access, async `[env]`
-  results). See [docs/environments.md](docs/environments.md).
-- **Worktrees**: `worktree: true` gives each role instance a persistent git worktree. See
-  [docs/environments.md](docs/environments.md#worktrees-and-rolesrworktree).
-- **Board** for the owner: config-driven columns, drag to move (with a note), comments, assign, sessions, inbox,
-  message a role, per-role contracts.
+**Hand-offs that wake the next role.** When a card moves to a role, that role gets a new turn. You do not copy text
+between windows.
 
-## Install
+![The board: one column per stage](docs/images/board.png)
 
-Needs [bun](https://bun.sh) in PATH (the hub runs under bun) and omp ≥ 19.5.
+## How to use
 
-```sh
-git clone <this repo> ~/src/omp-team && cd ~/src/omp-team && bun install
-omp plugin link ~/src/omp-team             # restart running omp sessions afterwards
-alias omp-team="bun ~/src/omp-team/src/cli.ts"
-```
+You need [bun](https://bun.sh) and omp 19.5 or later.
 
-## Set a project up
+1. Install the plugin:
 
-```sh
-cd your-project
-omp-team init            # wizard: preset, card folder, implementer count
-omp-team doctor          # checks config, cards, prompts, .gitignore, hub, plugin
-```
+   ```sh
+   git clone git@github.com:theuargb/omp-team-plugin.git ~/src/omp-team
+   cd ~/src/omp-team && bun install
+   omp plugin link ~/src/omp-team
+   alias omp-team="bun ~/src/omp-team/src/cli.ts"
+   ```
 
-Or inside omp: `/team init`. Presets: `small` (director, implementer×2, review, qa), `solo` (implementer, review).
-For a full product flow (design review → build → review → QA → acceptance → release, 8 roles, machine policy,
-schedules), start from cloudflare-os-starter's `.agents/team.jsonc`.
-The wizard writes `.agents/team.jsonc`, creates missing prompt files under `.agents/prompts/`, git-ignores `.team/`
-(hub state) and checks an existing card tree.
+2. Set up your project. The wizard asks for a preset: `solo` (implementer, review) or `small` (director, two
+   implementers, review, QA).
 
-## Run
+   ```sh
+   cd your-project
+   omp-team init
+   ```
 
-```sh
-omp-team start director       # one terminal per role; resumes the role's last session (--new: a fresh one)
-omp-team start implementer    # again for implementer#2, #3 …
-omp-team start review
-omp-team board --open         # the owner's board (team console)
-omp-team who                  # who is running, pending inbox per role
-omp-team sessions             # the omp session each role instance resumes
-omp-team locks                # resource locks: holders and waiters
-omp-team schedules            # scheduled role runs: next fire, last outcome
-```
+3. Start each role in its own terminal:
 
-Each role instance keeps **one omp session**: the hub records the session that last bound the slot, and `omp-team start`,
-the board's Resume button and scheduled runs reopen it. A session already open in another omp process is never
-opened twice. `omp-team sessions adopt qa <session-id>` makes an existing session the role's.
+   ```sh
+   omp-team start implementer
+   omp-team start review
+   ```
 
-The hub starts with the first session and keeps running; `omp-team hub stop|restart|status` controls it.
-`omp-team service install` runs it as a systemd user service instead, so schedules fire with no session open
-(`loginctl enable-linger` for runs while logged out).
+4. Open the board:
 
-**Schedules** (`schedules` in the config) fire on a cron in local time. Each fire arrives as a wake-up envelope in a
-session of the role, like card hand-offs. With no live session, `whenStopped: "start"` (default) opens the role's own
-session in tmux like the board's Start, and `"skip"` records a skipped run. Each run shows queued → taken by → done on the
-Schedules page and in `omp-team schedules`. One run per schedule at a time; a fire missed while no hub ran runs once
-later (`catchUp`).
+   ```sh
+   omp-team board --open
+   ```
 
-**Notifications** (`notify`) reach you on the desktop (`notify-send`) and/or through your own command when an agent
-comments on a card with `owner` in `to`, when a scheduled run is skipped or its session closes mid-run, and (with `stuckMinutes`) when a
-session stays busy too long. The board's activity rail lists the recent ones.
+5. Make a card on the board. The roles do the rest. You read their comments and answer when they ask you.
 
-In a session: `/team` (status), `/team role <role>`, `/team unbind`, `/team who`, `/team board`.
+To change the rules, edit `.agents/team.jsonc`. To change what a role does, edit its prompt in `.agents/prompts/`.
+The agents get the change on their next turn. You do not need to restart them.
 
-The board is an operations console that updates live: a top bar of pages, a ⌘K palette (jump to any card or page,
-start sessions, run env actions and schedules), an activity rail (card moves, environment results, schedule runs, owner
-pings), light/dark themes, and URLs for every page, selection and open log. Pages:
-- **Cards**: a list grouped by status, next role or assignee, with the properties you choose under Display; a Filter
-  menu (status, next role, assignee, prefix, waiting on you); a detail pane with comments, history and field edits.
-- **Board**: the same cards as a kanban; drag a card to another column to move it.
-- **Workflow**: the statuses and allowed moves as a graph; click a status to list its cards.
-- **Team**: one tile per role instance (working/idle/not running, inbox, last action) with Start/Resume/New, which open
-  `omp` bound to the role in tmux session `board.tmuxSession`, default `team`; message a role; its inbox and contract;
-  resource locks.
-- **Town**: the crew as a pixel-art office; click a character for its pane.
-- **Environments**: each copy's services, tasks and operations, with in-line progress, a service graph and live logs.
-- **Schedules**: next and last runs, Run now, run logs.
-- **Prompts**: edit `.agents/prompts/*.md`; a save reaches each role on its next turn.
-- **Contracts**: what each role's session is told.
-- **Reports**: run logs from `reports`.
+## Additional features
 
-`OMP_TEAM_BOARD_DEV=1` in the hub's environment serves the board unminified and rebuilds it after a client file changes.
+![The workflow page: statuses and the roles that move cards between them](docs/images/workflow.png)
 
-## Machine policy and locks
+- **Board pages:** cards, kanban board, workflow graph, team, a pixel-art office (Town), prompts and contracts.
+  Press ⌘K to go to any card or page.
+- **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the
+  message waits in its inbox.
+- **Environments:** the hub starts and stops your dev servers and tasks. You set which roles can use each one.
+  See [docs/environments.md](docs/environments.md).
+- **Worktrees:** each implementer can work in its own git worktree.
+- **Schedules:** a role runs at a set time, for example a nightly QA run.
+- **Machine policy and locks:** block commands for some roles. Run heavy commands (builds, e2e tests) only a set
+  number at a time.
+- **Notifications:** a desktop notice when an agent asks you a question or a session is stuck.
 
-The hub checks every bash call from a session in a team root against `policy`:
-- **Blocked:** a role that may not run the command gets the rule's `reason`, and the command never runs.
-- **Locked:** a command matching a rule with `lock` is rewritten to run under `omp-team lock <resource> -- …`. It waits while another command holds the resource, prints who holds it, and gives up after 30 min with exit code 75.
-
-Sessions bound to no role (yours) are never blocked under `ownerPolicy: "allow"`, but they still queue on locks.
-
-Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. When the hub is unreachable for 1 s, commands run unchecked and the session shows a warning.
-
-## Agent tools
-
-| tool | does |
-|---|---|
-| `team_card_create` | file a card (`<PREFIX>-NNNN` assigned; status checked against the role's `create` rules) |
-| `team_card_move` | change status with a note; checked against `transitions`; optional `expectAt` for optimistic concurrency |
-| `team_card_comment` | append to the thread; `to` pings roles (`role`, `role#N`, `owner`) |
-| `team_card_update` | edit fields; `assignee` by assigners/filer/owner, other fields by the filer |
-| `team_card_get` / `team_card_list` | read |
-| `team_queue` | cards waiting on me + undelivered messages |
-| `team_send` | message a role or instance, optional typed `verb` |
-| `team_who` | live sessions and idle roles |
-
-## Config (`.agents/team.jsonc`)
-
-| key | meaning |
-|---|---|
-| `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
-| `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
-| `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort? }`; `owner` is reserved for the human. `model` (`provider/id` as `omp models` lists it) and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them) |
-| `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
-| `prefixes` | card id prefix → filing role |
-| `statuses` | ordered `{ id, description }` |
-| `transitions` | `{ by: [roles], from: [statuses] \| "*", to: [statuses] \| "*", when? }` — who may move what |
-| `create` | `{ by, status: [statuses], when? }` — who may file cards in which status |
-| `nextOwner` | first match wins: `{ status, when?, role: <role> \| "$assignee" \| "$filer", delivery?: "wake" \| "queue" }` |
-| `assigners` | roles that may set `assignee` on any card |
-| `verbs` | `VERB → { to?, from?, args?, description? }` for `team_send` |
-| `board` | `{ port?, tmuxSession?, columns?: [{ id, label, statuses: [status \| { status, when }], drop?: [{ status, when? }] }] }` |
-| `resources` | `name → { capacity? (1), scope?: "machine" (every team on this PC, default) \| "root", description? }` |
-| `environments` | `id → { description?, url?, copies?, cwd?, env?, services, tasks?, access?, holdMinutes? }`: supervised services and tasks, see [docs/environments.md](docs/environments.md) |
-| `worktrees` | `{ dir?, base?, setup?, setupWhen?, setupLock? }`; `roles.<r>.worktree: true` enables a worktree per instance, see [docs/environments.md](docs/environments.md) |
-| `policy` | first match per command segment: `{ match: regex, unless?: regex, allow?: [roles] ([] = nobody), mainOnly?, lock?: resource, description?, reason? }` |
-| `ownerPolicy` | `"allow"` (default: unbound sessions are never blocked) or `"enforce"` (rules apply to them as role `owner`) |
-| `reports` | `id → { title, kind: "allure-history", file }`: JSONL run logs shown on the Reports tab |
-| `schedules` | `id → { role, cron: "min hour day month weekday", prompt, whenStopped? ("start" \| "skip", default "start"), catchUp? (true), enabled? (true) }` |
-| `notify` | `{ desktop? (true), command? (env OMP_TEAM_NOTICE_KIND/_TITLE/_TEXT), stuckMinutes? }` |
-
-`when` conditions (all keys must hold): `flow` (string, or `null` = no flow), `prefix: [..]`, `own` (the acting role
-filed the card), `assignedToMe`, `assignee: [roles | null]` (`null` = unassigned).
-
-The owner (board) may do anything. Card files gain `actors` (last instance of each role that set a status) and
-comments of multi-instance roles carry `byInstance`; other tools ignore unknown fields.
-
-`omp-team contract <role>` prints exactly what a role's session is told.
-
-## Develop
-
-```sh
-bun run check    # tsc
-bun test         # engine, tracker, router, hub process, board API, policy, locks, cron, scheduler, sessions, guard, init
-```
-
-Deferred work: [docs/followups/](docs/followups/README.md) (packaging, Trello/Jira,
-board leftovers, hardening).
+The full reference (all commands, agent tools and config keys) is in [docs/reference.md](docs/reference.md).
