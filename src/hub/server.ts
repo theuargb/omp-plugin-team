@@ -100,6 +100,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
           role: str(b.role, "role"),
           preferredInstance: typeof b.preferredInstance === "number" ? b.preferredInstance : undefined,
           cwd: optStr(b.cwd),
+          busySince: optStr(b.busySince),
         }),
       );
     }

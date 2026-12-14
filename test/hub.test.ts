@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
 import { hubFiles, socketPath } from "../src/shared/paths.ts";
-import type { Delivery, PolicyCheckResponse, RegisterResponse, SendResponse } from "../src/shared/protocol.ts";
+import type { Delivery, PolicyCheckResponse, RegisterResponse, SendResponse, WhoResponse } from "../src/shared/protocol.ts";
 import { card, fixtureRoot } from "./helpers.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
@@ -41,6 +41,15 @@ describe("hub process", () => {
     expect((await register("implementer", 2)).instance).toBe(2);
     expect((await register("implementer", 3)).instance).toBe(3);
     expect(await status(register("implementer", 4))).toEqual({ status: 409, message: "team: all 3 implementer instances are taken" });
+  });
+
+  test("a session re-registering mid-turn (hub restart) stays busy since its turn began", async () => {
+    const since = new Date(Date.now() - 240_000).toISOString();
+    await client.post<RegisterResponse>("/sessions/register", { sessionId: "business-1", pid: process.pid, role: "business", busySince: since });
+    const business = () => client.get<WhoResponse>("/who").then((w) => w.sessions.find((s) => s.label === "business"));
+    expect(await business()).toMatchObject({ busy: true, busySince: since });
+    await client.post<RegisterResponse>("/sessions/register", { sessionId: "business-1", pid: process.pid, role: "business" });
+    expect(await business()).toMatchObject({ busy: false });
   });
 
   test("REVIEW from implementer reaches review's poll; TAG from implementer is refused", async () => {

@@ -27,6 +27,8 @@ export interface RegisterRequest {
   preferredInstance?: number;
   /** The session's working directory (a worktree role binds in its worktree). */
   cwd?: string;
+  /** ISO start of the turn in progress: a session re-registering mid-turn (hub restart) stays busy. */
+  busySince?: string;
 }
 
 export interface RegisterResponse {

@@ -63,6 +63,8 @@ interface SessionState {
   lastHealth: number;
   /** roleModelKey of the role model setting last applied to this session. */
   appliedModel?: string;
+  /** ISO start of the turn in progress; sent on (re-)registration so a hub restart mid-turn keeps the session busy. */
+  busySince?: string;
 }
 
 /** Per omp session (module state is shared with subagent sessions of the same process). */
@@ -342,6 +344,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       role,
       preferredInstance,
       cwd: state.cwd,
+      busySince: state.busySince,
     });
     state.bound = { role, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
     const stored = storedRole(ctx);
@@ -446,6 +449,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       role: bound.role,
       preferredInstance: bound.instance,
       cwd: state.cwd,
+      busySince: state.busySince,
     });
     state.bound = { ...bound, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
     await applyModel(state, ctx, r.model);
@@ -495,19 +499,19 @@ export default function ompTeam(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_start", (_event, ctx) => {
-    const bound = stateOf(ctx)?.bound;
-    if (ctx.agent.kind === "sub" || !bound) return;
-    stateOf(ctx)
-      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: true, ...activeModel(ctx) })
-      .catch(() => {});
+    const state = stateOf(ctx);
+    if (ctx.agent.kind === "sub" || !state) return;
+    state.busySince = new Date().toISOString();
+    if (!state.bound) return;
+    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: true, ...activeModel(ctx) }).catch(() => {});
   });
 
   pi.on("agent_end", (_event, ctx) => {
-    const bound = stateOf(ctx)?.bound;
-    if (ctx.agent.kind === "sub" || !bound) return;
-    stateOf(ctx)
-      ?.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, { busy: false, ...activeModel(ctx) })
-      .catch(() => {});
+    const state = stateOf(ctx);
+    if (ctx.agent.kind === "sub" || !state) return;
+    state.busySince = undefined;
+    if (!state.bound) return;
+    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: false, ...activeModel(ctx) }).catch(() => {});
   });
 
   pi.on("input", async (event, ctx) => {

@@ -56,13 +56,15 @@ export class Sessions {
     if (preferred !== undefined && preferred >= 1 && preferred <= limit && !taken.has(preferred)) instance = preferred;
     else for (let n = 1; n <= limit && instance === undefined; n++) if (!taken.has(n)) instance = n;
     if (instance === undefined) throw new HttpError(409, `team: all ${limit} ${req.role} instances are taken`);
+    const busySince = req.busySince ? Date.parse(req.busySince) : Number.NaN;
     const session: Session = {
       key: randomUUID(),
       sessionId: req.sessionId,
       pid: req.pid,
       role: req.role,
       instance,
-      busy: false,
+      busy: !Number.isNaN(busySince),
+      busySince: Number.isNaN(busySince) ? undefined : busySince,
       stuckNotified: false,
       lastSeen: Date.now(),
       polls: 0,
