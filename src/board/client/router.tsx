@@ -11,8 +11,6 @@ import {
   envsSearch,
   promptsDefaults,
   promptsSearch,
-  schedulesDefaults,
-  schedulesSearch,
   teamDefaults,
   teamSearch,
 } from "./search.ts";
@@ -91,8 +89,6 @@ const copyRoute = createRoute({ getParentRoute: () => envsRoute, path: "$copy", 
 const schedulesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/schedules",
-  validateSearch: schedulesSearch,
-  search: { middlewares: [stripSearchParams(schedulesDefaults)] },
   component: SchedulesView,
 });
 const scheduleRoute = createRoute({ getParentRoute: () => schedulesRoute, path: "$id", component: Nothing });

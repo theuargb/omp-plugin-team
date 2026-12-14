@@ -27,7 +27,7 @@ export interface NavItem {
 export function navGroups(data: BoardData): NavItem[][] {
   const pings = data.cards.filter((c) => c.ownerPing).length;
   const failed = data.environments.reduce((n, e) => n + e.services.filter((s) => s.phase === "failed").length, 0);
-  const running = data.schedules.filter((s) => s.running).length;
+  const running = data.schedules.filter((s) => s.current).length;
   return [
     [
       { to: "/cards", label: "Cards", icon: ListTodoIcon, count: pings, tone: "warn" },

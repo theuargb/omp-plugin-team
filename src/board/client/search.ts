@@ -32,9 +32,6 @@ export const envsSearch = z.object({
 });
 export type EnvsSearch = z.output<typeof envsSearch>;
 
-export const schedulesDefaults = { log: false } as const;
-export const schedulesSearch = z.object({ log: z.boolean().default(false).catch(false) });
-
 export const promptsDefaults = { path: "" } as const;
 export const promptsSearch = z.object({ path: str });
 

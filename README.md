@@ -82,13 +82,14 @@ The hub starts with the first session and keeps running; `omp-team hub stop|rest
 `omp-team service install` runs it as a systemd user service instead, so schedules fire with no session open
 (`loginctl enable-linger` for runs while logged out).
 
-**Schedules** (`schedules` in the config) fire on a cron in local time. When the role has a live session, the prompt
-arrives there as a wake-up. Otherwise the hub runs it headless in the role's own session
-(`omp -p --session-id … --max-time …`), with the log under `.team/runs/`. One run per schedule at a time; a fire missed
-while no hub ran runs once later (`catchUp`).
+**Schedules** (`schedules` in the config) fire on a cron in local time. Each fire arrives as a wake-up envelope in a
+session of the role, like card hand-offs. With no live session, `whenStopped: "start"` (default) opens the role's own
+session in tmux like the board's Start, and `"skip"` records a skipped run. Each run shows queued → taken by → done on the
+Schedules page and in `omp-team schedules`. One run per schedule at a time; a fire missed while no hub ran runs once
+later (`catchUp`).
 
 **Notifications** (`notify`) reach you on the desktop (`notify-send`) and/or through your own command when an agent
-comments on a card with `owner` in `to`, when a scheduled run fails or is skipped, and (with `stuckMinutes`) when a
+comments on a card with `owner` in `to`, when a scheduled run is skipped or its session closes mid-run, and (with `stuckMinutes`) when a
 session stays busy too long. The board's activity rail lists the recent ones.
 
 In a session: `/team` (status), `/team role <role>`, `/team unbind`, `/team who`, `/team board`.
@@ -157,7 +158,7 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `policy` | first match per command segment: `{ match: regex, unless?: regex, allow?: [roles] ([] = nobody), mainOnly?, lock?: resource, description?, reason? }` |
 | `ownerPolicy` | `"allow"` (default: unbound sessions are never blocked) or `"enforce"` (rules apply to them as role `owner`) |
 | `reports` | `id → { title, kind: "allure-history", file }`: JSONL run logs shown on the Reports tab |
-| `schedules` | `id → { role, cron: "min hour day month weekday", prompt, maxTime? ("2h"), catchUp? (true), enabled? (true) }` |
+| `schedules` | `id → { role, cron: "min hour day month weekday", prompt, whenStopped? ("start" \| "skip", default "start"), catchUp? (true), enabled? (true) }` |
 | `notify` | `{ desktop? (true), command? (env OMP_TEAM_NOTICE_KIND/_TITLE/_TEXT), stuckMinutes? }` |
 
 `when` conditions (all keys must hold): `flow` (string, or `null` = no flow), `prefix: [..]`, `own` (the acting role

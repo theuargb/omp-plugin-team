@@ -161,8 +161,8 @@
   "reports": { "e2e": { "title": "E2E runs", "kind": "allure-history", "file": "reports/e2e/history.jsonl" } },
   // Scheduled role runs (hub). Enable after removing the project's own systemd timers.
   "schedules": {
-    "qa-nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "Scheduled nightly run. Follow .agents/prompts/agent-qa.md §4.", "maxTime": "6h", "enabled": false },
-    "upstream-weekly": { "role": "upstream", "cron": "0 3 * * 1", "prompt": "Scheduled weekly run. Follow .agents/prompts/agent-upstream-update.md §3.", "maxTime": "8h", "enabled": false }
+    "qa-nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "Scheduled nightly run. Follow .agents/prompts/agent-qa.md §4.", "enabled": false },
+    "upstream-weekly": { "role": "upstream", "cron": "0 3 * * 1", "prompt": "Scheduled weekly run. Follow .agents/prompts/agent-upstream-update.md §3.", "enabled": false }
   },
   // Owner notifications: desktop (notify-send) on pings to you and failed scheduled runs.
   "notify": { "desktop": true },

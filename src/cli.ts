@@ -34,7 +34,7 @@ const USAGE = `omp-team — a team of role agents for oh-my-pi
   omp-team contract <role> [--instance N]  print what a role's session is told
   omp-team doctor                     check bun, config, cards, prompts, git-ignore, locks, hub, plugin
   omp-team hub run|start|stop|restart|status
-  omp-team service install|uninstall|status   run the hub as a systemd user service (schedules fire without sessions)
+  omp-team service install|uninstall|status   run the hub as a systemd user service (schedules fire and start role sessions without you)
   omp-team schedules                  scheduled role runs: next fire, last outcome
   omp-team schedule run <id>          fire a schedule now
   omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>
@@ -192,7 +192,7 @@ interface ScheduleLine {
   role: string;
   cron: string;
   next: string | null;
-  running?: { pid: number; since: string };
+  current?: { at: string; outcome: string; detail: string };
   last?: { at: string; outcome: string; detail: string };
 }
 
@@ -206,7 +206,7 @@ async function schedulesCommand(): Promise<void> {
   for (const s of schedules) {
     const last = s.last ? `last ${s.last.outcome} ${localTime(s.last.at)} ${s.last.detail}` : "never ran";
     console.log(`${s.id.padEnd(14)} ${s.role.padEnd(12)} ${s.cron.padEnd(14)} next ${s.next ? localTime(s.next) : "off"}  ${last}`);
-    if (s.running) console.log(`  running pid ${s.running.pid} since ${localTime(s.running.since)}`);
+    if (s.current) console.log(`  now ${s.current.outcome} since ${localTime(s.current.at)}: ${s.current.detail}`);
   }
 }
 

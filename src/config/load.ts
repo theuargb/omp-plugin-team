@@ -178,7 +178,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
       cron,
       cronText: s.cron.trim(),
       prompt: s.prompt,
-      maxTime: s.maxTime ?? "2h",
+      whenStopped: s.whenStopped ?? "start",
       catchUp: s.catchUp ?? true,
       enabled: s.enabled ?? true,
     });

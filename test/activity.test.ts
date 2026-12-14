@@ -16,8 +16,9 @@ const schedule: ScheduleView = {
   cron: "0 3 * * *",
   prompt: "smoke",
   enabled: true,
+  whenStopped: "start",
   next: null,
-  last: { at: "2026-12-01T10:00:02Z", outcome: "ok", detail: "exit 0", trigger: "manual" },
+  last: { at: "2026-12-01T10:00:02Z", outcome: "done", detail: "qa finished its turn", trigger: "manual" },
 };
 
 const notices: Notice[] = [
@@ -37,13 +38,29 @@ describe("activity feed", () => {
     const items = buildActivity(src, 10);
     expect(items.map((i) => i.kind)).toEqual(["card", "env", "schedule", "notice"]);
     expect(items[1]).toMatchObject({ actor: "owner", text: "dev start: started", tone: "ok", ref: "dev" });
-    expect(items[2]).toMatchObject({ actor: "qa", text: "nightly ok: exit 0", ref: "nightly" });
+    expect(items[2]).toMatchObject({ actor: "qa", text: "nightly done: qa finished its turn", tone: "ok", ref: "nightly" });
     expect(buildActivity(src, 2).map((i) => i.kind)).toEqual(["card", "env"]);
   });
 
   test("env and schedule notices are dropped; owner pings stay", () => {
     const items = buildActivity({ events: [], envs: [], schedules: [], notices }, 10);
     expect(items).toEqual([{ kind: "notice", at: "2026-12-01T10:00:01Z", actor: "hub", text: "T-0002: needs you", tone: "info" }]);
+  });
+
+  test("a run in flight shows when its session took it, by that session", () => {
+    const current = {
+      at: "2026-12-01T10:00:00Z",
+      trigger: "schedule" as const,
+      outcome: "taken" as const,
+      detail: "taken by qa#2",
+      by: { role: "qa", instance: 2, label: "qa#2" },
+      takenAt: "2026-12-01T10:00:07Z",
+    };
+    const items = buildActivity({ events: [], envs: [], schedules: [{ ...schedule, current }], notices: [] }, 10);
+    expect(items.map((i) => [i.at, i.actor, i.text, i.tone])).toEqual([
+      ["2026-12-01T10:00:07Z", "qa#2", "nightly taken: taken by qa#2", "ok"],
+      ["2026-12-01T10:00:02Z", "qa", "nightly done: qa finished its turn", "ok"],
+    ]);
   });
 
   test("a failed env op is a failure", () => {

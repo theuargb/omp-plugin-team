@@ -131,7 +131,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
   }
   if (method === "POST" && url.pathname === "/roster/forget") return json({ ok: hub.forgetSession(str((await body(req)).role, "role")) });
   if (method === "GET" && url.pathname === "/schedules") return json({ schedules: hub.schedules() });
-  if (method === "POST" && parts[0] === "schedules" && parts[1] && parts[2] === "run") return json({ run: hub.runSchedule(parts[1]) });
+  if (method === "POST" && parts[0] === "schedules" && parts[1] && parts[2] === "run") return json({ run: await hub.runSchedule(parts[1]) });
   if (method === "POST" && url.pathname === "/policy/check") {
     const b = await body(req);
     return json(hub.checkPolicy({ key: optStr(b.key), command: str(b.command, "command"), sub: b.sub === true }));
@@ -268,11 +268,7 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
   if (method === "GET" && parts[1] === "env" && parts[2] === "logs") {
     return json(hub.envLogs(str(url.searchParams.get("copy"), "copy"), envLogsQuery(url.searchParams)));
   }
-  if (method === "POST" && parts[1] === "schedules" && parts[2] && parts[3] === "run") return json({ run: hub.runSchedule(parts[2]) });
-  if (method === "GET" && parts[1] === "schedules" && parts[2] && parts[3] === "log") {
-    hub.requireConfig();
-    return json(hub.scheduler.logTail(parts[2]));
-  }
+  if (method === "POST" && parts[1] === "schedules" && parts[2] && parts[3] === "run") return json({ run: await hub.runSchedule(parts[2]) });
   if (method === "GET" && parts[1] === "contract" && parts[2]) {
     return new Response(hub.contractFor(parts[2], Number(url.searchParams.get("instance") ?? 1)), { headers: { "content-type": "text/markdown; charset=utf-8" } });
   }

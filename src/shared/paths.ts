@@ -85,7 +85,6 @@ export function hubFiles(state: string) {
     events: join(state, "events.jsonl"),
     roster: join(state, "roster.json"),
     schedules: join(state, "schedules.json"),
-    runs: join(state, "runs"),
     env: join(state, "env"),
     worktrees: join(state, "worktrees"),
   };

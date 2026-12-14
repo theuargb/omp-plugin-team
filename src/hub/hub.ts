@@ -1,14 +1,13 @@
 // The hub: one process per team root. Owns the config (hot-reloaded), the tracker, live sessions, the durable inbox and
 // the wake router. Every card change goes through the workflow engine with the actor taken from the session key.
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { constants, tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, findNodeAtLocation, modify, parseTree } from "jsonc-parser";
 import { ConfigError, loadConfig, OWNER, parseConfig } from "../config/load.ts";
-import type { CompiledConfig, ScheduleDef } from "../config/schema.ts";
+import type { CompiledConfig } from "../config/schema.ts";
 import { labelOf, renderContract, titlePrefix } from "../contract/render.ts";
 import { Environments } from "../env/manager.ts";
 import type { EnvActionResponse, EnvActor, EnvRequest, EnvView } from "../env/types.ts";
@@ -174,13 +173,18 @@ export class Hub {
     this.scheduler = new Scheduler(
       {
         now: () => new Date(),
-        deliver: (role, content) => this.deliverScheduled(role, content),
-        launch: (def, prompt, log) => this.launchHeadless(def, prompt, log),
+        liveLabels: (role) => this.sessions.ofRole(role).map((s) => labelOf(this.requireConfig(), role, s.instance)),
+        isLive: (role, instance) => !!this.sessions.instance(role, instance),
+        enqueue: (role, content) => {
+          const item = this.inbox.enqueue({ to: { role }, kind: "wake", content });
+          this.changed();
+          return item.id;
+        },
+        start: (role) => this.startSession(role).then((r) => r.detail),
         notify: (title, text) => this.notify("schedule", title, text),
         changed: () => this.changed(),
-        isAlive: options.isAlive ?? pidAlive,
       },
-      { state: persist ? files.schedules : undefined, runs: persist ? files.runs : join(tmpdir(), "omp-team-runs") },
+      persist ? files.schedules : undefined,
     );
     this.envs = new Environments(
       {
@@ -204,48 +208,6 @@ export class Hub {
   notify(kind: "owner-ping" | "schedule" | "stuck" | "env", title: string, text: string): void {
     this.notifier.send(kind, title, text);
     this.changed();
-  }
-
-  /** A scheduled prompt for a live session of `role` (as a wake-up); undefined when none runs. */
-  private deliverScheduled(role: string, content: string): string | undefined {
-    const live = this.sessions.ofRole(role);
-    if (!live.length) return undefined;
-    this.inbox.enqueue({ to: { role }, kind: "wake", content });
-    this.changed();
-    return labelOf(this.requireConfig(), role, live[0]!.instance);
-  }
-
-  /** Runs a schedule's prompt headless (omp -p) in the role's own session, output appended to `log`. */
-  private launchHeadless(def: ScheduleDef, prompt: string, log: string): { pid: number; exited: Promise<number> } {
-    const omp = ompPath();
-    if (!omp) throw new Error("omp not found on the hub's PATH");
-    let plan: LaunchPlan;
-    try {
-      plan = this.launchPlan(def.role, {});
-    } catch (error) {
-      throw new Error((error as Error).message);
-    }
-    const args = ["-p", "--session-id", plan.sessionId, "--auto-approve", "--wait-async", "--max-time", def.maxTime, prompt];
-    // A worktree role prepares its worktree first (the CLI holds the setup lock), then runs omp there.
-    const [command, argv] =
-      plan.cwd === this.root
-        ? [omp, args]
-        : ["bash", ["-c", '"$0" "$1" worktree prepare "$2" && cd "$3" && exec "${@:4}"', process.execPath, CLI_PATH, plan.label, plan.cwd, omp, ...args]];
-    const fd = openSync(log, "a");
-    const child = spawn(command, argv, {
-      cwd: this.root,
-      detached: true,
-      stdio: ["ignore", fd, fd],
-      env: { ...process.env, OMP_TEAM_ROLE: def.role, OMP_TEAM_INSTANCE: String(plan.instance) },
-    });
-    closeSync(fd);
-    if (!child.pid) throw new Error("failed to start omp");
-    child.unref();
-    const exited = new Promise<number>((resolve) => {
-      child.on("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
-      child.on("error", () => resolve(127));
-    });
-    return { pid: child.pid, exited };
   }
 
   /** Subscribes to "something the board shows changed"; returns the unsubscribe function. */
@@ -545,6 +507,7 @@ export class Hub {
     session.busy = busy;
     session.busySince = busy ? Date.now() : undefined;
     if (busy) session.stuckNotified = false;
+    else this.scheduler.idle(session.role, session.instance);
     this.changed();
   }
 
@@ -580,8 +543,11 @@ export class Hub {
   }
 
   ack(key: string, ids: string[]): void {
-    this.inbox.ack(this.sessions.get(key), ids);
-    if (ids.length) this.changed();
+    const session = this.sessions.get(key);
+    this.inbox.ack(session, ids);
+    if (!ids.length) return;
+    this.scheduler.taken(ids, session.role, session.instance, labelOf(this.requireConfig(), session.role, session.instance));
+    this.changed();
   }
 
   actorOf(key: string | null | undefined): Actor {
@@ -943,7 +909,7 @@ export class Hub {
     return this.scheduler.list(this.requireConfig());
   }
 
-  runSchedule(id: string) {
+  async runSchedule(id: string) {
     return this.scheduler.runNow(this.requireConfig(), id);
   }
 

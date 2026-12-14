@@ -199,7 +199,7 @@ export const configSchema = z
         z.object({ title: z.string().min(1), kind: z.literal("allure-history"), file: z.string().min(1) }).strict(),
       )
       .optional(),
-    /** Role runs the hub starts on a cron (delivered to a live session, else run headless in the role's session). */
+    /** Role runs the hub starts on a cron: a wake-up envelope in the role's session (started when stopped, per whenStopped). */
     schedules: z
       .record(
         z.string().regex(/^[a-z][a-z0-9-]*$/, "schedule ids: ^[a-z][a-z0-9-]*$"),
@@ -209,8 +209,8 @@ export const configSchema = z
             /** Five fields, local time: minute hour day month weekday. */
             cron: z.string().min(1),
             prompt: z.string().min(1),
-            /** omp --max-time of a headless run. Default "2h". */
-            maxTime: z.string().regex(/^\d+[smh]?$/, "maxTime: seconds or <n>s|m|h").optional(),
+            /** No live session of the role at fire time: "start" opens one (like the board's Start; needs tmux) and hands it the run, "skip" records a skipped run. Default "start". */
+            whenStopped: z.enum(["start", "skip"]).optional(),
             /** A fire missed while no hub ran runs once when the hub is back. Default true. */
             catchUp: z.boolean().optional(),
             enabled: z.boolean().optional(),
@@ -350,7 +350,7 @@ export interface ScheduleDef {
   cron: Cron;
   cronText: string;
   prompt: string;
-  maxTime: string;
+  whenStopped: "start" | "skip";
   catchUp: boolean;
   enabled: boolean;
 }

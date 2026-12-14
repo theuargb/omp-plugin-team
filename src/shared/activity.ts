@@ -40,15 +40,17 @@ export function buildActivity(
     }
   }
   for (const s of src.schedules) {
-    if (!s.last) continue;
-    items.push({
-      kind: "schedule",
-      at: s.last.at,
-      actor: s.role,
-      text: `${s.id} ${s.last.outcome}: ${s.last.detail}`,
-      tone: s.last.outcome === "failed" || s.last.outcome === "skipped" ? "fail" : "ok",
-      ref: s.id,
-    });
+    for (const run of [s.current, s.last]) {
+      if (!run) continue;
+      items.push({
+        kind: "schedule",
+        at: run.takenAt ?? run.at,
+        actor: run.by?.label ?? s.role,
+        text: `${s.id} ${run.outcome}: ${run.detail}`,
+        tone: run.outcome === "skipped" || run.outcome === "ended" ? "fail" : "ok",
+        ref: s.id,
+      });
+    }
   }
   for (const n of src.notices) {
     if (n.kind !== "owner-ping" && n.kind !== "stuck") continue;

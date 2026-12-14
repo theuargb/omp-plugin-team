@@ -1,6 +1,6 @@
-// A real hub with a fake omp (OMP_TEAM_OMP): role session resume, roster adoption, scheduled runs, notifications.
+// A real hub with a fake omp (OMP_TEAM_OMP) and tmux (PATH): role session resume, roster adoption, scheduled runs, notifications.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
 import { hubFiles, socketPath } from "../src/shared/paths.ts";
@@ -20,9 +20,13 @@ if [ "$1" = session ] && [ "$2" = lease ]; then
   echo "{\\"held\\":[$ids],\\"unknown\\":[]}"
   exit 0
 fi
-echo "ARGS: $*"
-echo "ROLE:$OMP_TEAM_ROLE"
-exit "$(cat "$root/exit.txt" 2>/dev/null || echo 0)"
+exit 0
+`;
+/** Records its arguments; no tmux session exists yet. */
+const FAKE_TMUX = `#!/usr/bin/env bash
+echo "$*" >> "$(dirname "$(dirname "$0")")/tmux.txt"
+[ "$1" = has-session ] && exit 1
+exit 0
 `;
 
 let root: string;
@@ -32,8 +36,7 @@ let proc: ReturnType<typeof Bun.spawn>;
 interface Run {
   outcome: string;
   detail: string;
-  exitCode?: number;
-  log?: string;
+  by?: { label: string };
 }
 
 async function status(promise: Promise<unknown>): Promise<{ status: number; message: string }> {
@@ -56,12 +59,10 @@ async function until<T>(read: () => Promise<T | undefined>, ms = 3000): Promise<
   }
 }
 
-const lastRun = () =>
-  until(async () => {
-    const { schedules } = await client.get<{ schedules: { id: string; running?: unknown; last?: Run }[] }>("/schedules");
-    const s = schedules.find((x) => x.id === "nightly")!;
-    return s.running || s.last?.outcome === "started" ? undefined : s.last;
-  });
+const nightly = async () => {
+  const { schedules } = await client.get<{ schedules: { id: string; current?: Run; last?: Run }[] }>("/schedules");
+  return schedules.find((x) => x.id === "nightly")!;
+};
 
 const notices = () => (existsSync(join(root, "notices.txt")) ? readFileSync(join(root, "notices.txt"), "utf8") : "");
 
@@ -73,13 +74,23 @@ beforeAll(async () => {
     file,
     readFileSync(file, "utf8")
       .replace('"notify": { "desktop": false }', `"notify": ${notify}`)
-      .replace('"schedules": {', '"schedules": { "nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "go", "maxTime": "5m" },'),
+      .replace(
+        '"schedules": {',
+        '"schedules": { "nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "go" }, "nightly-skip": { "role": "deploy", "cron": "0 2 * * *", "prompt": "go", "whenStopped": "skip" },',
+      ),
   );
   const omp = join(root, "fake-omp");
   writeFileSync(omp, FAKE_OMP);
   chmodSync(omp, 0o755);
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "tmux"), FAKE_TMUX);
+  chmodSync(join(root, "bin", "tmux"), 0o755);
   client = new HubClient(root);
-  proc = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "inherit", env: { ...process.env, OMP_TEAM_OMP: omp } });
+  proc = Bun.spawn(["bun", MAIN, "--root", root], {
+    stdout: "ignore",
+    stderr: "inherit",
+    env: { ...process.env, OMP_TEAM_OMP: omp, PATH: `${join(root, "bin")}:${process.env.PATH}` },
+  });
   await until(async () => (existsSync(socketPath(root)) ? true : undefined));
   await client.get("/health");
 });
@@ -111,30 +122,38 @@ describe("role sessions, schedules, notifications", () => {
     expect(roster.find((e) => e.role === "upstream")).toMatchObject({ sessionId: id, label: "upstream", live: null });
   });
 
-  test("a schedule with no live session runs headless in the role's session", async () => {
+  test("a schedule with the role stopped starts its session, which takes the envelope and finishes the run", async () => {
     const { run } = await client.post<{ run: Run }>("/schedules/nightly/run", {});
-    expect(run.outcome).toBe("started");
-    const last = await lastRun();
-    expect(last).toMatchObject({ outcome: "ok", exitCode: 0 });
-    const log = readFileSync(last!.log!, "utf8");
-    expect(log).toContain(`--session-id ${U}`);
-    expect(log).toContain("--max-time 5m");
-    expect(log).toContain("[schedule nightly] go");
-    expect(log).toContain("ROLE:qa");
+    expect(run.outcome).toBe("queued");
+    expect(run.detail).toStartWith("queued for qa; started qa (resumed session");
+    const tmux = readFileSync(join(root, "tmux.txt"), "utf8");
+    expect(tmux).toContain("new-session");
+    expect(tmux).toContain("OMP_TEAM_ROLE=qa");
+    expect(tmux).toContain(`--session-id ${U}`);
+
+    const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: U, pid: process.pid, role: "qa" });
+    const polled = await client.get<PollResponse>(`/sessions/${qa.key}/poll?timeout=2000`);
+    const envelope = polled.deliveries.find((d) => d.content.startsWith("[schedule nightly] go"));
+    expect(envelope?.kind).toBe("wake");
+    await client.post(`/sessions/${qa.key}/ack`, { ids: polled.deliveries.map((d) => d.id) });
+    expect((await nightly()).current).toMatchObject({ outcome: "taken", detail: "taken by qa", by: { label: "qa" } });
+    await client.post(`/sessions/${qa.key}/state`, { busy: true });
+    await client.post(`/sessions/${qa.key}/state`, { busy: false });
+    const done = await nightly();
+    expect(done.current).toBeUndefined();
+    expect(done.last).toMatchObject({ outcome: "done", detail: "qa finished its turn" });
+    await client.post(`/sessions/${qa.key}/unregister`, {});
   });
 
-  test("a failed run is reported and notified", async () => {
-    writeFileSync(join(root, "exit.txt"), "3");
-    await client.post("/schedules/nightly/run", {});
-    expect(await lastRun()).toMatchObject({ outcome: "failed", exitCode: 3 });
-    rmSync(join(root, "exit.txt"));
-    expect(await until(async () => (/^schedule\|.*run failed \(exit 3\)/m.test(notices()) ? true : undefined))).toBe(true);
+  test("whenStopped skip records a skipped run when the role is stopped", async () => {
+    const { run } = await client.post<{ run: Run }>("/schedules/nightly-skip/run", {});
+    expect(run).toMatchObject({ outcome: "skipped", detail: "deploy not running (whenStopped: skip)" });
   });
 
-  test("a schedule with a live session is delivered to it as a wake-up", async () => {
+  test("a schedule with a live session is queued to it as a wake-up", async () => {
     const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: U, pid: process.pid, role: "qa" });
     const { run } = await client.post<{ run: Run }>("/schedules/nightly/run", {});
-    expect(run).toMatchObject({ outcome: "delivered", detail: "delivered to qa" });
+    expect(run).toMatchObject({ outcome: "queued", detail: "queued for qa (live: qa)" });
     const polled = await client.get<{ deliveries: Delivery[] }>(`/sessions/${qa.key}/poll?timeout=2000`);
     expect(polled.deliveries).toContainEqual(expect.objectContaining({ kind: "wake", content: expect.stringContaining("[schedule nightly] go") }));
   });
