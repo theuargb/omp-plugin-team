@@ -182,41 +182,6 @@ function PairEdgeView({ id, sourceX, sourceY, targetX, targetY, markerEnd, data,
 const nodeTypes = { status: StatusNodeView };
 const edgeTypes = { pair: PairEdgeView };
 
-/** The whole crew by state (the graph's node chips are tiny at fit zoom); `placed` = the status node a slot sits on. */
-function Lobby({ data, placed, selected, onOpenSlot }: { data: BoardData; placed: Map<string, string>; selected?: string; onOpenSlot: (label: string) => void }) {
-  const groups = [
-    ["working", data.crew.filter((c) => slotState(data, c) === "working")],
-    ["idle", data.crew.filter((c) => slotState(data, c) === "idle")],
-    ["off", data.crew.filter((c) => slotState(data, c) === "offline")],
-  ] as const;
-  return (
-    <div className="flex flex-col gap-2 text-[11px]">
-      {groups.map(
-        ([name, slots]) =>
-          slots.length > 0 && (
-            <div key={name} className="flex flex-col gap-1">
-              <span className="text-muted-foreground">
-                {name} · {slots.length}
-              </span>
-              <span className="flex flex-col items-start gap-1">
-                {slots.map((s) => (
-                  <span key={s.label} className="flex items-center gap-1.5">
-                    <CrewChip data={data} slot={s} selected={selected === s.label} onOpen={onOpenSlot} />
-                    {placed.has(s.label) && (
-                      <span className="truncate text-muted-foreground" title="the card it works on">
-                        {s.focus} · {placed.get(s.label)}
-                      </span>
-                    )}
-                  </span>
-                ))}
-              </span>
-            </div>
-          ),
-      )}
-    </div>
-  );
-}
-
 function transitionRoles(workflow: BoardData["workflow"]): string[] {
   return [...new Set(workflow.transitions.flatMap((t) => t.by))].sort();
 }
@@ -348,7 +313,6 @@ export function WorkflowFlow({
     }
     return m;
   }, [cards, data.crew, data.who]);
-  const placedSlots = useMemo(() => new Map([...agents].flatMap(([status, slots]) => slots.map((s) => [s.label, status] as const))), [agents]);
   /** Edge id → cards that took it within MOVE_MS, newest first. */
   const moved = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -415,9 +379,6 @@ export function WorkflowFlow({
     <CrewContext.Provider value={crew}>
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1">
-          <div className="w-56 shrink-0 overflow-auto border-r p-2">
-            <Lobby data={data} placed={placedSlots} selected={selected} onOpenSlot={onOpenSlot} />
-          </div>
           <div ref={fit.ref} className="min-w-0 flex-1">
         <ReactFlow
           nodes={nodes}

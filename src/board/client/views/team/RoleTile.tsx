@@ -1,4 +1,5 @@
-// A role slot tile: status, inbox count, last card action, branch; Start/Resume or Message plus a ⋯ menu.
+// A crew slot row: state dot, inbox count, the card it is on (else its state or last card action); Start/Resume or
+// Message plus a ⋯ menu on hover. Shared slot helpers (open/close the role pane, Start, team facts).
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { type BoardData, type CrewSlot, type WhoEntry } from "@/api.ts";
@@ -13,6 +14,7 @@ import { Time, useNow } from "@/shell/Time.tsx";
 import { cn } from "@/lib/utils.ts";
 import type { TeamSearch } from "@/search.ts";
 import { cardEventText } from "../../../../shared/activity.ts";
+import { freshMail } from "./CrewChip.tsx";
 
 export interface SlotInfo {
   live?: WhoEntry;
@@ -138,10 +140,14 @@ export function SlotStatus({ info }: { info: SlotInfo }) {
 
 export const chip = "rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground";
 
-export function RoleTile({ data, slot, selected, highlighted, base }: { data: BoardData; slot: CrewSlot; selected: boolean; highlighted: boolean; base: Base }) {
+export function CrewRow({ data, slot, selected, highlighted, base }: { data: BoardData; slot: CrewSlot; selected: boolean; highlighted: boolean; base: Base }) {
   const navigate = useNavigate();
+  const now = useNow();
   const info = slotInfo(data, slot);
   const go = (tab?: TeamSearch["tab"]) => openSlot(navigate, base, slot.role, slot.instance, tab);
+  const state = !info.live ? "offline" : info.live.busy ? "working" : "idle";
+  const focus = slot.focus ? data.cards.find((c) => c.id === slot.focus) : undefined;
+  const mail = freshMail(data, slot, now);
   return (
     <div
       data-nav-key={slot.label}
@@ -149,43 +155,32 @@ export function RoleTile({ data, slot, selected, highlighted, base }: { data: Bo
       tabIndex={0}
       onClick={() => go()}
       onKeyDown={(e) => e.key === "Enter" && go()}
+      title={slot.branch ? `branch ${slot.branch}` : undefined}
       className={cn(
-        "group/row flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg border bg-card p-3 text-[13px] hover:bg-accent/40",
+        "group/row relative flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent/40",
         selected && "bg-accent",
         highlighted && "ring-1 ring-inset ring-ring",
       )}
     >
-      <div className="flex items-start gap-3">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-2xl leading-none">{info.role?.emoji ?? "•"}</div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate font-mono font-medium">{slot.label}</span>
-            {info.role?.tag && <span className={chip}>{info.role.tag}</span>}
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-xs">
-            <SlotStatus info={info} />
-          </div>
-        </div>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="w-5 shrink-0 text-center leading-none">{info.role?.emoji ?? "•"}</span>
+        <span className={cn("min-w-0 truncate font-mono font-medium", state === "offline" && "text-muted-foreground")}>{slot.label}</span>
+        <span title={state === "offline" ? "not running" : state}>
+          <StatusDot state={state} label={null} />
+        </span>
         {info.pending > 0 && (
-          <span className="rounded bg-warn/15 px-1.5 text-[11px] leading-5 text-warn tabular-nums" title="undelivered inbox">
-            {info.pending} inbox
+          <span className="rounded bg-warn/15 px-1 text-[11px] leading-4 text-warn tabular-nums" title="undelivered inbox">
+            {info.pending}
           </span>
         )}
-      </div>
-      <div className="min-w-0 truncate text-xs text-muted-foreground">
-        {slot.lastEvent ? (
-          <>
-            {cardEventText(slot.lastEvent)} · <Time at={slot.lastEvent.at} />
-          </>
-        ) : (
-          "no card activity yet"
+        {mail > 0 && (
+          <span className="animate-pulse text-xs text-primary" aria-label={`${mail} new`}>
+            ✉
+          </span>
         )}
-      </div>
-      <div className="flex items-center gap-2">
-        {slot.branch && <span className={cn(chip, "min-w-0 truncate font-mono")}>{slot.branch}</span>}
-        <div className="ml-auto">
+        {/* Over the row's right edge on hover, so hidden actions never cut the label short. */}
+        <div className="absolute top-1 right-1 rounded-md group-focus-within/row:bg-background group-hover/row:bg-background">
           <RowActions
-            always
             primary={
               info.live ? (
                 <Button size="xs" variant="outline" onClick={() => go("message")}>
@@ -209,6 +204,31 @@ export function RoleTile({ data, slot, selected, highlighted, base }: { data: Bo
             }
           />
         </div>
+      </div>
+      <div className="min-w-0 truncate pl-[26px] text-xs text-muted-foreground">
+        {focus ? (
+          <>
+            on <span className="font-mono">{focus.id}</span> · {focus.status}
+            {info.live?.busySince && (
+              <>
+                {" "}
+                · <Elapsed since={info.live.busySince} />
+              </>
+            )}
+          </>
+        ) : info.live?.busySince ? (
+          <>
+            working · <Elapsed since={info.live.busySince} />
+          </>
+        ) : slot.lastEvent ? (
+          <>
+            {cardEventText(slot.lastEvent)} · <Time at={slot.lastEvent.at} />
+          </>
+        ) : state === "offline" ? (
+          "not running"
+        ) : (
+          "no card activity yet"
+        )}
       </div>
     </div>
   );
