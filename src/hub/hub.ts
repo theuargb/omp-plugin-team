@@ -594,6 +594,8 @@ export class Hub {
   checkPolicy(req: PolicyCheckRequest): PolicyCheckResponse {
     const config = this.requireConfig();
     const actor = req.key ? this.actorOf(req.key) : OWNER_ACTOR;
+    // A main session running bash is mid-turn, whatever turn state the hub lost (restart, a turn-start post that failed).
+    if (req.key && !req.sub) this.setBusy(req.key, true);
     const label = `${actor.role === OWNER ? OWNER : labelOf(config, actor.role, actor.instance)}${req.sub ? " (sub)" : ""}`;
     const decision = decide(config, { ...actor, label, sub: req.sub === true }, req.command);
     if (decision.action === "block") return decision;

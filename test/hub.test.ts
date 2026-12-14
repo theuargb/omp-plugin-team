@@ -48,8 +48,13 @@ describe("hub process", () => {
     await client.post<RegisterResponse>("/sessions/register", { sessionId: "business-1", pid: process.pid, role: "business", busySince: since });
     const business = () => client.get<WhoResponse>("/who").then((w) => w.sessions.find((s) => s.label === "business"));
     expect(await business()).toMatchObject({ busy: true, busySince: since });
-    await client.post<RegisterResponse>("/sessions/register", { sessionId: "business-1", pid: process.pid, role: "business" });
+    const fresh = await client.post<RegisterResponse>("/sessions/register", { sessionId: "business-1", pid: process.pid, role: "business" });
     expect(await business()).toMatchObject({ busy: false });
+    // Bash from a subagent may outlive the turn; bash from the main session proves a turn is running.
+    await client.post<PolicyCheckResponse>("/policy/check", { key: fresh.key, command: "ls", sub: true });
+    expect(await business()).toMatchObject({ busy: false });
+    await client.post<PolicyCheckResponse>("/policy/check", { key: fresh.key, command: "ls" });
+    expect(await business()).toMatchObject({ busy: true });
   });
 
   test("REVIEW from implementer reaches review's poll; TAG from implementer is refused", async () => {

@@ -182,15 +182,13 @@ function PairEdgeView({ id, sourceX, sourceY, targetX, targetY, markerEnd, data,
 const nodeTypes = { status: StatusNodeView };
 const edgeTypes = { pair: PairEdgeView };
 
-/** The lobby: crew slots not shown on a status node, grouped by state. */
-function Lobby({ data, placed, selected, onOpenSlot }: { data: BoardData; placed: Set<string>; selected?: string; onOpenSlot: (label: string) => void }) {
-  const rest = data.crew.filter((c) => !placed.has(c.label));
+/** The whole crew by state (the graph's node chips are tiny at fit zoom); `placed` = the status node a slot sits on. */
+function Lobby({ data, placed, selected, onOpenSlot }: { data: BoardData; placed: Map<string, string>; selected?: string; onOpenSlot: (label: string) => void }) {
   const groups = [
-    ["working", rest.filter((c) => slotState(data, c) === "working")],
-    ["idle", rest.filter((c) => slotState(data, c) === "idle")],
-    ["off", rest.filter((c) => slotState(data, c) === "offline")],
+    ["working", data.crew.filter((c) => slotState(data, c) === "working")],
+    ["idle", data.crew.filter((c) => slotState(data, c) === "idle")],
+    ["off", data.crew.filter((c) => slotState(data, c) === "offline")],
   ] as const;
-  if (!rest.length) return <p className="text-[11px] text-muted-foreground">Every agent is on a card</p>;
   return (
     <div className="flex flex-col gap-2 text-[11px]">
       {groups.map(
@@ -200,9 +198,16 @@ function Lobby({ data, placed, selected, onOpenSlot }: { data: BoardData; placed
               <span className="text-muted-foreground">
                 {name} · {slots.length}
               </span>
-              <span className="flex flex-wrap gap-1">
+              <span className="flex flex-col items-start gap-1">
                 {slots.map((s) => (
-                  <CrewChip key={s.label} data={data} slot={s} selected={selected === s.label} onOpen={onOpenSlot} />
+                  <span key={s.label} className="flex items-center gap-1.5">
+                    <CrewChip data={data} slot={s} selected={selected === s.label} onOpen={onOpenSlot} />
+                    {placed.has(s.label) && (
+                      <span className="truncate text-muted-foreground" title="the card it works on">
+                        {s.focus} · {placed.get(s.label)}
+                      </span>
+                    )}
+                  </span>
                 ))}
               </span>
             </div>
@@ -343,7 +348,7 @@ export function WorkflowFlow({
     }
     return m;
   }, [cards, data.crew, data.who]);
-  const placedSlots = useMemo(() => new Set([...agents.values()].flat().map((s) => s.label)), [agents]);
+  const placedSlots = useMemo(() => new Map([...agents].flatMap(([status, slots]) => slots.map((s) => [s.label, status] as const))), [agents]);
   /** Edge id → cards that took it within MOVE_MS, newest first. */
   const moved = useMemo(() => {
     const m = new Map<string, string[]>();
