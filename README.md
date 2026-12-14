@@ -10,6 +10,9 @@ each other.
 
 You do not use one chat for all the work. You give each job to the role that owns it.
 
+The team is not fixed. Tell the director what you need, and it changes the team: new roles, new workflow steps,
+schedules, environments and rules.
+
 omp-team is a plugin for [oh-my-pi](https://github.com/can1357/oh-my-pi) (omp).
 
 ## Why
@@ -42,6 +45,29 @@ flowchart LR
 between windows.
 
 ![The board: one column per stage](docs/images/board.png)
+
+**A team that you change by asking.** You do not need to learn the config. Tell the director what you need, for
+example:
+
+- "Add a security reviewer. It checks each change after review and before QA."
+- "Let the implementers run only two e2e test runs at a time."
+- "Run QA on the stand every night at 2:00."
+- "Add a designer role that files UI cards. It cannot move cards to fixed."
+
+The director edits `.agents/team.jsonc` and the role prompts in `.agents/prompts/`. The hub loads the change
+immediately. All agents follow the new rules on their next turn. You do not restart them.
+
+**See the team at work.** The Team page shows your workflow as a live map. Each agent sits on the status of the
+card it works on. Arrows show the last card moves. Below the map, the Messages list shows each message and
+wake-up: who sent it, who it is for, and which session took it.
+
+![The Team page: agents on the workflow map, and the live list of messages](docs/images/team.png)
+
+The Town page shows the same team as an office. Each active board column is a room. A waiting card is a desk.
+Agents sit at the desk of their card, rest in the lounge when idle, and sleep when their session is not running.
+Messages fly to their recipients as envelopes.
+
+![The Town page: an isometric office with a room per board column](docs/images/town.png)
 
 ## How to use
 
@@ -79,23 +105,23 @@ You need [bun](https://bun.sh) and omp 19.5 or later.
 
 5. Make a card on the board. The roles do the rest. You read their comments and answer when they ask you.
 
-To change the rules, edit `.agents/team.jsonc`. To change what a role does, edit its prompt in `.agents/prompts/`.
-The agents get the change on their next turn. You do not need to restart them.
+6. To change the team, ask the director (in the `solo` preset, ask any session). You can also edit
+   `.agents/team.jsonc` and `.agents/prompts/` yourself. Run `omp-team doctor` to check the config.
 
 ## Additional features
 
-![The workflow graph: statuses and the roles that move cards between them](docs/images/workflow.png)
-
-- **Board pages:** cards, kanban board, Team (the workflow graph with each agent on the status of its card, and a
-  live list of messages and wake-ups), Town (an isometric office with a room per board column, where agents sit
-  at their card's desk, rest in the lounge or sleep off duty), prompts and contracts. Press ⌘K to go to any card
-  or page.
+- **Board pages:** cards, kanban board, Team, Town, environments, schedules, prompts and contracts. Press ⌘K to go
+  to any card or page.
+- **Model per role:** set the model and the reasoning effort of each role on the board. Running sessions change at
+  once.
 - **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the
   message waits in its inbox.
 - **Environments:** the hub starts and stops your dev servers and tasks. You set which roles can use each one.
   See [docs/environments.md](docs/environments.md).
-- **Worktrees:** each implementer can work in its own git worktree.
-- **Schedules:** a role runs at a set time, for example a nightly QA run.
+- **Worktrees:** each implementer can work in its own git worktree. Environment actions use the checkout of the
+  role that asks for them.
+- **Schedules:** a role runs at a set time, for example a nightly QA run. The run arrives in the role's own
+  session, like a card hand-off.
 - **Machine policy and locks:** block commands for some roles. Run heavy commands (builds, e2e tests) only a set
   number at a time.
 - **Notifications:** a desktop notice when an agent asks you a question or a session is stuck.

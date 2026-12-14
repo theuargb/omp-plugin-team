@@ -100,11 +100,13 @@ pings), light/dark themes, and URLs for every page, selection and open log. Page
 - **Cards**: a list grouped by status, next role or assignee, with the properties you choose under Display; a Filter
   menu (status, next role, assignee, prefix, waiting on you); a detail pane with comments, history and field edits.
 - **Board**: the same cards as a kanban; drag a card to another column to move it.
-- **Workflow**: the statuses and allowed moves as a graph; click a status to list its cards.
-- **Team**: one tile per role instance (working/idle/not running, inbox, last action) with Start/Resume/New, which open
-  `omp` bound to the role in tmux session `board.tmuxSession`, default `team`; message a role; its inbox and contract;
-  resource locks.
-- **Town**: the crew as a pixel-art office; click a character for its pane.
+- **Team**: the statuses and allowed moves as a graph with the crew on it: each agent on the status of its card,
+  per-status "waits on" counts, recent moves animated, a lobby for agents with no card. Below it, tabs: **Messages**
+  (each message and wake-up with sender, recipient and the session that took it), **Crew** (one tile per role instance:
+  working/idle/not running, inbox, last action, Start/Resume/New, which open `omp` bound to the role in tmux session
+  `board.tmuxSession`, default `team`; message a role; its inbox and contract) and **Locks** (resource locks).
+- **Town**: the crew as an isometric office: a room per active board column, a desk per waiting card, home desks,
+  a lounge for idle agents and beds for stopped ones; envelopes fly to recipients. Click a character for its pane.
 - **Environments**: each copy's services, tasks and operations, with in-line progress, a service graph and live logs.
 - **Schedules**: next and last runs, Run now, run logs.
 - **Prompts**: edit `.agents/prompts/*.md`; a save reaches each role on its next turn.

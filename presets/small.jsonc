@@ -1,5 +1,5 @@
 // omp-team config: a small team. The director files tasks, implementers build, review commits, QA verifies on the stand.
-// Reference: README.md "Config".
+// Reference: docs/reference.md "Config" in the omp-team plugin.
 {
   "version": 1,
   "tracker": { "kind": "fs", "dir": "reports/cards" },

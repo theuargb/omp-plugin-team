@@ -1,5 +1,5 @@
 // omp-team config: one implementer and one reviewer; the owner files and closes cards on the board.
-// Reference: README.md "Config".
+// Reference: docs/reference.md "Config" in the omp-team plugin.
 {
   "version": 1,
   "tracker": { "kind": "fs", "dir": "reports/cards" },
