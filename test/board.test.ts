@@ -1,6 +1,6 @@
 // The board API of a real hub process: live feed, card history, prompts, reports, session start.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hubFiles } from "../src/shared/paths.ts";
 import { card, fixtureRoot } from "./helpers.ts";
@@ -106,6 +106,21 @@ describe("board API", () => {
     expect(runs.map((r) => r.name)).toEqual(["newer", "older"]);
     expect(runs[0]).toMatchObject({ failing: ["checkout pays"], counts: { passed: 1, failed: 1 } });
     expect((await api("GET", "reports/nope")).status).toBe(404);
+  });
+
+  test("a files report lists its matching files newest first and serves them, nothing outside it", async () => {
+    const dir = join(root, "reports", "review");
+    mkdirSync(join(dir, "reviews"), { recursive: true });
+    writeFileSync(join(dir, "reviews", "old.md"), "# old\n");
+    writeFileSync(join(dir, "new.md"), "# new\n");
+    writeFileSync(join(dir, "state.json"), "{}");
+    utimesSync(join(dir, "reviews", "old.md"), new Date("2026-12-01"), new Date("2026-12-01"));
+    const files = (await api("GET", "reports/reviews")).json.files as { path: string }[];
+    expect(files.map((f) => f.path)).toEqual(["new.md", "reviews/old.md"]);
+    const file = await fetch(`${base}api/reports/reviews/file?path=${encodeURIComponent("reviews/old.md")}`);
+    expect(await file.text()).toBe("# old\n");
+    expect((await fetch(`${base}api/reports/reviews/file?path=state.json`)).status).toBe(404);
+    expect((await fetch(`${base}api/reports/reviews/file?path=${encodeURIComponent("../cards/x.md")}`)).status).toBe(400);
   });
 
   test("starting a session for an unknown role is refused", async () => {

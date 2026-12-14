@@ -196,7 +196,11 @@ export const configSchema = z
     reports: z
       .record(
         z.string().regex(/^[a-z][a-z0-9-]*$/, "report ids: ^[a-z][a-z0-9-]*$"),
-        z.object({ title: z.string().min(1), kind: z.literal("allure-history"), file: z.string().min(1) }).strict(),
+        z.discriminatedUnion("kind", [
+          z.object({ title: z.string().min(1), kind: z.literal("allure-history"), file: z.string().min(1) }).strict(),
+          /** A folder of report files (markdown, logs, JSON, images), newest first; `glob` narrows it (default every file). */
+          z.object({ title: z.string().min(1), kind: z.literal("files"), dir: z.string().min(1), glob: z.string().min(1).optional() }).strict(),
+        ]),
       )
       .optional(),
     /** Role runs the hub starts on a cron: a wake-up envelope in the role's session (started when stopped, per whenStopped). */
@@ -361,11 +365,9 @@ export interface NotifyDef {
   stuckMinutes?: number;
 }
 
-export interface ReportDef {
-  title: string;
-  kind: "allure-history";
-  file: string;
-}
+export type ReportDef =
+  | { title: string; kind: "allure-history"; file: string }
+  | { title: string; kind: "files"; dir: string; glob?: string };
 
 export interface CompiledConfig {
   raw: RawConfig;

@@ -108,10 +108,10 @@ pings), light/dark themes, and URLs for every page, selection and open log. Page
 - **Town**: the crew as an isometric office: a room per active board column, a desk per waiting card, home desks,
   a lounge for idle agents and beds for stopped ones; envelopes fly to recipients. Click a character for its pane.
 - **Environments**: each copy's services, tasks and operations, with in-line progress, a service graph and live logs.
-- **Schedules**: next and last runs, Run now, run logs.
+- **Schedules**: next and last runs, Run now.
 - **Prompts**: edit `.agents/prompts/*.md`; a save reaches each role on its next turn.
 - **Contracts**: what each role's session is told.
-- **Reports**: run logs from `reports`.
+- **Reports**: run logs and report folders from `reports`.
 
 `OMP_TEAM_BOARD_DEV=1` in the hub's environment serves the board unminified and rebuilds it after a client file changes.
 
@@ -159,7 +159,7 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `worktrees` | `{ dir?, base?, setup?, setupWhen?, setupLock? }`; `roles.<r>.worktree: true` enables a worktree per instance, see [environments.md](environments.md) |
 | `policy` | first match per command segment: `{ match: regex, unless?: regex, allow?: [roles] ([] = nobody), mainOnly?, lock?: resource, description?, reason? }` |
 | `ownerPolicy` | `"allow"` (default: unbound sessions are never blocked) or `"enforce"` (rules apply to them as role `owner`) |
-| `reports` | `id → { title, kind: "allure-history", file }`: JSONL run logs shown on the Reports tab |
+| `reports` | `id → { title, kind: "allure-history", file }` (JSONL Allure run logs: counts and failing tests per run) or `{ title, kind: "files", dir, glob? ("**/*") }` (a folder of reports, newest first: markdown rendered, JSON pretty-printed, logs as text with the last 512 KiB of big ones, images inline), shown on the Reports tab |
 | `schedules` | `id → { role, cron: "min hour day month weekday", prompt, whenStopped? ("start" \| "skip", default "start"), catchUp? (true), enabled? (true) }` |
 | `notify` | `{ desktop? (true), command? (env OMP_TEAM_NOTICE_KIND/_TITLE/_TEXT), stuckMinutes? }` |
 

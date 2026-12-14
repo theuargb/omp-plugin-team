@@ -2,7 +2,7 @@
 // The editor holds its own copy of the file, so list refreshes never touch what is being typed.
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { FileTextIcon } from "lucide-react";
 import { api, useBoard, type PromptFile } from "@/api";
 import { act } from "@/notify";
@@ -36,15 +36,23 @@ export function PromptsView() {
   const [newName, setNewName] = useState("agent-new.md");
   const info = list.data?.find((p) => p.path === open?.path);
 
-  const setPath = (p: string) => void navigate({ to: "/prompts", search: { path: p } });
+  /** The path we just navigated to; until the URL shows it, the URL still names the previous file. */
+  const target = useRef<string | null>(null);
+  if (target.current === path) target.current = null;
+  const setPath = (p: string) => {
+    target.current = p;
+    void navigate({ to: "/prompts", search: { path: p } });
+  };
+  const load = (p: PromptFile) => setOpen({ path: p.path, mtime: p.missing ? null : p.mtime, text: p.text, dirty: false });
   const openFile = (p: PromptFile) => {
-    setOpen({ path: p.path, mtime: p.missing ? null : p.mtime, text: p.text, dirty: false });
+    load(p);
     setPath(p.path);
   };
 
-  // The URL names the file; load it once the list is there (reload / shared link).
+  // The URL names the file: load it when it changes from outside (reload, shared link, back/forward). Not while our
+  // own navigation is still on its way, or the old URL would reopen the previous file.
   const fromUrl = path ? list.data?.find((p) => p.path === path) : undefined;
-  if (fromUrl && open?.path !== path && !open?.dirty) openFile(fromUrl);
+  if (target.current === null && fromUrl && open?.path !== path && !open?.dirty) load(fromUrl);
 
   const save = () => {
     if (!open) return;

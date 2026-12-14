@@ -158,7 +158,10 @@
   ],
 
   // Run logs on the board's Reports tab.
-  "reports": { "e2e": { "title": "E2E runs", "kind": "allure-history", "file": "reports/e2e/history.jsonl" } },
+  "reports": {
+    "e2e": { "title": "E2E runs", "kind": "allure-history", "file": "reports/e2e/history.jsonl" },
+    "reviews": { "title": "Reviews", "kind": "files", "dir": "reports/review", "glob": "**/*.md" }
+  },
   // Scheduled role runs (hub). Enable after removing the project's own systemd timers.
   "schedules": {
     "qa-nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "Scheduled nightly run. Follow .agents/prompts/agent-qa.md §4.", "enabled": false },

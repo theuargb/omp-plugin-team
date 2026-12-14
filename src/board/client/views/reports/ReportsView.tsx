@@ -1,4 +1,5 @@
-// Board client: Reports (run logs from team.jsonc `reports`: counts per status, failing tests, delete a run).
+// Board client: Reports from team.jsonc `reports`: run logs (counts per status, failing tests, delete a run) and
+// report folders (files newest first with a viewer).
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { MoreHorizontalIcon } from "lucide-react";
@@ -14,6 +15,7 @@ import { MasterDetail } from "@/shell/MasterDetail";
 import { PageBar, PageSummary } from "@/shell/PageBar";
 import { Time } from "@/shell/Time";
 import { cn } from "@/lib/utils";
+import { FilesReport } from "./FilesReport";
 
 const FAIL = new Set(["failed", "broken"]);
 
@@ -25,7 +27,7 @@ export function ReportsView() {
   const runs = useQuery({
     queryKey: ["reports", report?.id],
     queryFn: async () => (await api<{ runs: RunCard[] }>("GET", `reports/${encodeURIComponent(report!.id)}`)).runs,
-    enabled: !!report,
+    enabled: report?.kind === "allure-history",
   });
   const pick = (id: string) => id && void navigate({ to: "/reports/$id", params: { id }, search: (s) => s });
   const highlighted = useListNav(data.reports, (r) => r.id, pick, report?.id);
@@ -52,14 +54,22 @@ export function ReportsView() {
           )}
         >
           <span className="min-w-0 flex-1 truncate">{r.title}</span>
-          <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.id}</span>
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.kind === "files" ? "files" : "runs"}</span>
         </button>
       ))}
     </div>
   );
 
   const failedRuns = runs.data?.filter((r) => r.failing.length > 0).length ?? 0;
-  const detail = (
+  const detail =
+    report.kind === "files" ? (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-11 shrink-0 items-center gap-2 border-b px-3">
+          <h2 className="min-w-0 truncate text-base font-semibold">{report.title}</h2>
+        </div>
+        <FilesReport key={report.id} report={report.id} />
+      </div>
+    ) : (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-11 shrink-0 items-center gap-2 border-b px-3">
         <h2 className="min-w-0 truncate text-base font-semibold">{report.title}</h2>

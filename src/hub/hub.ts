@@ -54,7 +54,7 @@ import { Inbox, type InboxItem } from "./inbox.ts";
 import { type Notice, Notifier } from "./notify.ts";
 import { leaseHeld, listModels, type ModelOption, ompPath } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
-import { deleteRun, readRuns } from "./reports.ts";
+import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
 import { Router, stateKey } from "./router.ts";
 import { pidAlive, Sessions } from "./sessions.ts";
@@ -91,7 +91,7 @@ export interface BoardData {
   /** Undelivered inbox items, `to` as a role label. */
   inbox: (Omit<InboxItem, "to"> & { to: string })[];
   locks: LockState[];
-  reports: { id: string; title: string }[];
+  reports: { id: string; title: string; kind: "allure-history" | "files" }[];
   tmux: boolean;
   tmuxSession: string;
   roster: RosterView[];
@@ -819,7 +819,7 @@ export class Hub {
       who: this.who(),
       inbox: this.inbox.all().map((i) => ({ ...i, to: labelOf(config, i.to.role, i.to.instance) })),
       locks: readLocks(config, this.root),
-      reports: [...config.reports].map(([id, r]) => ({ id, title: r.title })),
+      reports: [...config.reports].map(([id, r]) => ({ id, title: r.title, kind: r.kind })),
       tmux: Bun.which("tmux") !== null,
       tmuxSession: config.tmuxSession,
       roster: this.rosterView(),
@@ -924,12 +924,22 @@ export class Hub {
     return report;
   }
 
-  reportRuns(id: string) {
-    return readRuns(this.root, this.report(id).file);
+  /** An allure-history report's runs, or a files report's files. */
+  reportContent(id: string): { runs: RunCard[] } | { files: ReportFile[] } {
+    const report = this.report(id);
+    return report.kind === "files" ? { files: listReportFiles(this.root, report.dir, report.glob) } : { runs: readRuns(this.root, report.file) };
+  }
+
+  reportFile(id: string, path: string): Promise<Response> {
+    const report = this.report(id);
+    if (report.kind !== "files") throw new HttpError(400, `team: report ${id} is a run log, not a folder`);
+    return readReportFile(this.root, report.dir, report.glob, path);
   }
 
   deleteReportRun(id: string, uuid: string): void {
-    deleteRun(this.root, this.report(id).file, uuid);
+    const report = this.report(id);
+    if (report.kind !== "allure-history") throw new HttpError(400, `team: report ${id} has no runs to delete`);
+    deleteRun(this.root, report.file, uuid);
     this.changed();
   }
 

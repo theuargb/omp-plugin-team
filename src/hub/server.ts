@@ -252,7 +252,8 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     if (expect !== null && typeof expect !== "number") throw new HttpError(400, "team: expectMtime must be a number or null");
     return json({ prompt: hub.savePrompt(str(b.path, "path"), typeof b.text === "string" ? b.text : "", expect) });
   }
-  if (method === "GET" && parts[1] === "reports" && parts[2]) return json({ runs: hub.reportRuns(parts[2]) });
+  if (method === "GET" && parts[1] === "reports" && parts[2] && parts[3] === "file") return hub.reportFile(parts[2], str(url.searchParams.get("path"), "path"));
+  if (method === "GET" && parts[1] === "reports" && parts[2] && !parts[3]) return json(hub.reportContent(parts[2]));
   if (method === "POST" && parts[1] === "reports" && parts[2] && parts[3] === "delete") {
     hub.deleteReportRun(parts[2], str((await body(req)).uuid, "uuid"));
     return json({ ok: true });
