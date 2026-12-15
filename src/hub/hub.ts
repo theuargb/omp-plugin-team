@@ -1060,6 +1060,34 @@ export class Hub {
     return { detail: `stopping ${label} (pid ${live.pid})` };
   }
 
+  /** Starts (or resumes) every crew slot that is not running, one after another; failures are listed, not fatal. */
+  async startAll(): Promise<{ detail: string }> {
+    const config = this.requireConfig();
+    if (!tmuxPath()) throw new HttpError(501, "team: starting sessions from the board needs tmux");
+    if (!ompPath()) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    const slots = [...config.roles.values()].flatMap((r) => Array.from({ length: r.maxInstances }, (_, i) => ({ role: r.name, instance: i + 1 })));
+    const idle = slots.filter((s) => !this.sessions.instance(s.role, s.instance));
+    if (!idle.length) return { detail: "every session is already running" };
+    const failed: string[] = [];
+    for (const s of idle) {
+      try {
+        await this.startSession(s.role, { instance: s.instance });
+      } catch (error) {
+        failed.push(`${labelOf(config, s.role, s.instance)}: ${(error as Error).message}`);
+      }
+    }
+    if (failed.length === idle.length) throw new HttpError(500, `team: no session started (${failed.join("; ")})`);
+    return { detail: [`started ${idle.length - failed.length} of ${idle.length} sessions in tmux session ${config.tmuxSession}`, ...failed].join("; ") };
+  }
+
+  /** Asks every live session to stop (each gets SIGTERM after the grace period, as a single stop). */
+  stopAll(): { detail: string } {
+    const live = this.sessions.all().filter((s) => s.stopAt === undefined);
+    if (!live.length) return { detail: "no session to stop" };
+    for (const s of live) this.controlSession(s.role, s.instance, "stop");
+    return { detail: `stopping ${live.length} session${live.length === 1 ? "" : "s"}` };
+  }
+
   /** Stops a live session, waits for its omp to exit, and resumes the same session in tmux. */
   async restartSession(role: string, instance: number): Promise<{ detail: string }> {
     const config = this.requireConfig();

@@ -13,7 +13,7 @@ import { NewCardDialog } from "../cards/NewCardDialog.tsx";
 import { Locks } from "./Locks.tsx";
 import { MessagesLane } from "./MessagesLane.tsx";
 import { RolePane } from "./RolePane.tsx";
-import { CrewRow, closeSlot, openSlot, teamFacts } from "./RoleTile.tsx";
+import { CrewBulkActions, CrewRow, closeSlot, openSlot, teamFacts } from "./RoleTile.tsx";
 import { EdgeRolesFilter, WorkflowFlow } from "./WorkflowFlow.tsx";
 
 type Lane = "messages" | "locks";
@@ -42,6 +42,11 @@ export function TeamView() {
   const list = (
     <div className="flex min-h-0 flex-1">
       <aside className="flex w-64 shrink-0 flex-col gap-0.5 overflow-auto border-r p-1.5">
+        <div className="flex items-center px-2 pt-0.5 pb-1">
+          <span className="text-xs font-medium text-muted-foreground">Crew</span>
+          <div className="flex-1" />
+          <CrewBulkActions data={data} />
+        </div>
         {data.crew.map((c) => (
           <CrewRow key={c.label} data={data} slot={c} base="/team" selected={slot?.label === c.label} highlighted={highlighted === c.label} />
         ))}

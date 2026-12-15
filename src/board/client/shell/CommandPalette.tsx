@@ -2,7 +2,18 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { NO_TMUX, envAction, interruptSession, restartSession, runSchedule, setNewCardOpen, startSession, stopSession } from "../actions.ts";
+import {
+  NO_TMUX,
+  envAction,
+  interruptSession,
+  restartSession,
+  runSchedule,
+  setNewCardOpen,
+  startAllSessions,
+  startSession,
+  stopAllSessions,
+  stopSession,
+} from "../actions.ts";
 import { useBoard } from "../api.ts";
 import { setTheme } from "../theme.ts";
 import { navItems } from "./nav.ts";
@@ -104,6 +115,17 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                       </CommandItem>
                     );
                   })}
+                {data.who.sessions.length < data.crew.length && (
+                  <CommandItem value="Start all sessions" disabled={!data.tmux} keywords={data.tmux ? undefined : [NO_TMUX]} onSelect={run(startAllSessions)}>
+                    Start all sessions
+                    {!data.tmux && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
+                  </CommandItem>
+                )}
+                {data.who.sessions.length > 0 && (
+                  <CommandItem value="Stop all sessions" onSelect={() => setConfirm({ label: "Stop all sessions", run: () => void stopAllSessions() })}>
+                    Stop all sessions…
+                  </CommandItem>
+                )}
                 {data.who.sessions.flatMap((s) => [
                   <CommandItem
                     key={`${s.label}-restart`}

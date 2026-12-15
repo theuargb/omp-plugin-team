@@ -266,6 +266,8 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     const b = await body(req);
     return json(await hub.startSession(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
   }
+  if (method === "POST" && parts[1] === "sessions" && parts[2] === "start-all") return json(await hub.startAll());
+  if (method === "POST" && parts[1] === "sessions" && parts[2] === "stop-all") return json(hub.stopAll());
   if (method === "POST" && parts[1] === "sessions" && (parts[2] === "stop" || parts[2] === "interrupt" || parts[2] === "restart")) {
     const b = await body(req);
     const role = str(b.role, "role");

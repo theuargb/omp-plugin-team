@@ -6,7 +6,7 @@ import { useListNav } from "@/hotkeys.ts";
 import { MasterDetail } from "@/shell/MasterDetail.tsx";
 import { PageBar } from "@/shell/PageBar.tsx";
 import { RolePane } from "./RolePane.tsx";
-import { TeamSummary, chip, closeSlot, openSlot } from "./RoleTile.tsx";
+import { CrewBulkActions, TeamSummary, chip, closeSlot, openSlot } from "./RoleTile.tsx";
 import { TownScene } from "./TownScene.tsx";
 
 export function TownView() {
@@ -43,6 +43,7 @@ export function TownView() {
           </div>
         )}
         <TeamSummary data={data} />
+        <CrewBulkActions data={data} />
       </PageBar>
       <MasterDetail
         id="town"

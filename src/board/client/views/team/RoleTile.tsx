@@ -5,7 +5,7 @@ import { useState } from "react";
 import { type BoardData, type CrewSlot, type WhoEntry } from "@/api.ts";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { NO_TMUX, interruptSession, restartSession, startSession, stopSession } from "@/actions.ts";
+import { NO_TMUX, interruptSession, restartSession, startAllSessions, startSession, stopAllSessions, stopSession } from "@/actions.ts";
 import { ConfirmPopover } from "@/shell/ConfirmPopover.tsx";
 import { localWhen, when } from "@/format.ts";
 import { PageSummary } from "@/shell/PageBar.tsx";
@@ -103,6 +103,36 @@ export function SessionControls({ data, slot, live }: { data: BoardData; slot: C
         </Button>
       </ConfirmPopover>
     </>
+  );
+}
+
+/** Start every slot that is not running / stop every live session (Team and Town). */
+export function CrewBulkActions({ data }: { data: BoardData }) {
+  const [busy, setBusy] = useState(false);
+  const live = data.who.sessions.length;
+  const offline = data.crew.length - live;
+  const run = (fn: () => Promise<boolean>) => async () => {
+    setBusy(true);
+    await fn();
+    setBusy(false);
+  };
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={!data.tmux || busy || offline === 0}
+        title={!data.tmux ? NO_TMUX : `start or resume ${offline} slot${offline === 1 ? "" : "s"} in tmux session “${data.tmuxSession}”`}
+        onClick={run(startAllSessions)}
+      >
+        {busy ? "Starting…" : "Start all"}
+      </Button>
+      <ConfirmPopover title={`Stop all ${live} running session${live === 1 ? "" : "s"}?`} action="Stop all" onConfirm={run(stopAllSessions)}>
+        <Button size="xs" variant="outline" disabled={busy || live === 0}>
+          Stop all
+        </Button>
+      </ConfirmPopover>
+    </div>
   );
 }
 

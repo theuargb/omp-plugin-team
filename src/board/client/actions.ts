@@ -13,6 +13,8 @@ const control = (path: "stop" | "interrupt" | "restart", role: string, instance:
 export const stopSession = (role: string, instance: number) => control("stop", role, instance);
 export const interruptSession = (role: string, instance: number) => control("interrupt", role, instance);
 export const restartSession = (role: string, instance: number) => control("restart", role, instance);
+export const startAllSessions = () => act(async () => (await api<{ detail: string }>("POST", "sessions/start-all", {})).detail);
+export const stopAllSessions = () => act(async () => (await api<{ detail: string }>("POST", "sessions/stop-all", {})).detail);
 
 export interface EnvActionBody {
   action: string;

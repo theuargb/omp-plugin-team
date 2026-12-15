@@ -135,6 +135,21 @@ describe("session control", () => {
   });
 });
 
+describe("start all / stop all", () => {
+  test("start all launches every slot that is not running; stop all stops each live session once", async () => {
+    const { hub, key } = setup();
+    const before = calls().length;
+    const out = await hub.startAll();
+    expect(out.detail).toMatch(/^started \d+ of \d+ sessions in tmux session /);
+    const launched = calls().slice(before);
+    expect(launched).toContain("OMP_TEAM_ROLE=director");
+    expect(launched).not.toContain("OMP_TEAM_ROLE=qa ");
+    expect(hub.stopAll().detail).toBe("stopping 1 session");
+    expect((await hub.poll(key, 10)).control).toBe("stop");
+    expect(hub.stopAll().detail).toBe("no session to stop");
+  });
+});
+
 describe("usage", () => {
   test("maps omp usage --json, caches it, and invalidates on refresh", async () => {
     const { hub } = setup();
