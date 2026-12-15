@@ -103,6 +103,12 @@ export const configSchema = z
               .optional()
               .describe("Model every session of the role runs on (`provider/id` as `omp models` lists it)."),
             effort: z.enum(EFFORTS).optional().describe("Thinking level every session of the role runs at."),
+            whenStopped: z
+              .enum(["start", "queue"])
+              .optional()
+              .describe(
+                'A wake, message or ping for the role with no live session to take it: "start" opens one in tmux like the board\'s Start; "queue" (default) keeps it in the inbox until a session starts.',
+              ),
           })
           .strict(),
       )
@@ -295,6 +301,8 @@ export interface RoleDef {
   worktree: boolean;
   model?: string;
   effort?: Effort;
+  /** "start": a wake, message or ping with no live session to take it starts one. */
+  whenStopped: "start" | "queue";
 }
 
 export interface ServiceDef {

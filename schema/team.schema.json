@@ -91,6 +91,14 @@
               "xhigh",
               "max"
             ]
+          },
+          "whenStopped": {
+            "description": "A wake, message or ping for the role with no live session to take it: \"start\" opens one in tmux like the board's Start; \"queue\" (default) keeps it in the inbox until a session starts.",
+            "type": "string",
+            "enum": [
+              "start",
+              "queue"
+            ]
           }
         },
         "required": [

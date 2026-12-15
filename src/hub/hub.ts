@@ -54,7 +54,7 @@ import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
 import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
 import { Inbox, type InboxItem } from "./inbox.ts";
-import { type Notice, Notifier } from "./notify.ts";
+import { type Notice, type NoticeKind, Notifier } from "./notify.ts";
 import { leaseHeld, listModels, type ModelOption, ompPath, readUsage, tmuxPath, type UsageView } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
@@ -65,6 +65,8 @@ import { pidAlive, Sessions } from "./sessions.ts";
 export const OWNER_ACTOR: Actor = { role: OWNER, instance: 0 };
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
+/** How long a launched session may take to register before its slot counts as free again. */
+const STARTING_MS = 120_000;
 
 /** A card as the board shows it: placed in a column, with its next owner and where each column drop would move it. */
 export interface BoardCard extends Card {
@@ -87,7 +89,7 @@ export interface BoardData {
   /** `active`: some status of the column has a nextOwner rule (cards there wait on someone). */
   columns: { id: string; label: string; active: boolean }[];
   statuses: string[];
-  roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null }[];
+  roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null; whenStopped: "start" | "queue" }[];
   /** Card id prefix → owning role. */
   prefixes: Record<string, string>;
   verbs: string[];
@@ -204,6 +206,12 @@ export class Hub {
   private readonly isAlive: (pid: number) => boolean;
   private readonly kill: (pid: number) => void;
   private readonly stopGraceMs: number;
+  /** `role#instance` → when a start was launched; cleared when the slot registers, ignored after STARTING_MS. */
+  private readonly starting = new Map<string, number>();
+  /** `role#instance` → when a start on wake failed; no retry on wake before STARTING_MS. */
+  private readonly wakeFailed = new Map<string, number>();
+  /** `role#instance` → pid of an omp that unregistered but has not exited: it still holds the session's lease. */
+  private readonly exiting = new Map<string, number>();
 
   constructor(
     readonly root: string,
@@ -217,7 +225,7 @@ export class Hub {
     const files = hubFiles(stateDir(root, this.config?.stateDir));
     const persist = options.persist ?? true;
     this.sessions = new Sessions(() => this.requireConfig(), options.isAlive);
-    this.inbox = new Inbox(this.sessions, persist ? { inbox: files.inbox, acks: files.acks } : undefined);
+    this.inbox = new Inbox(this.sessions, persist ? { inbox: files.inbox, acks: files.acks } : undefined, (item) => this.startOnWake(item));
     this.router = new Router(persist ? files.router : undefined);
     this.events = new EventLog(persist ? files.events : undefined);
     this.roster = new Roster(persist ? files.roster : undefined);
@@ -257,7 +265,7 @@ export class Hub {
     );
   }
 
-  notify(kind: "owner-ping" | "schedule" | "stuck" | "env", title: string, text: string): void {
+  notify(kind: NoticeKind, title: string, text: string): void {
     this.notifier.send(kind, title, text);
     this.changed();
   }
@@ -324,7 +332,7 @@ export class Hub {
   /** Periodic work: config reload, session sweep, router tick. */
   async tick(): Promise<void> {
     this.reloadConfig();
-    if (this.sessions.sweep().length) {
+    if (this.sessions.sweep().length || this.settleStarts()) {
       this.inbox.rebalance();
       this.changed();
     }
@@ -404,6 +412,7 @@ export class Hub {
   register(req: RegisterRequest): RegisterResponse {
     const config = this.requireConfig();
     const session = this.sessions.register(req);
+    for (const marks of [this.starting, this.wakeFailed, this.exiting]) marks.delete(`${session.role}#${session.instance}`);
     this.roster.set(session.role, session.instance, req.sessionId, req.cwd);
     this.inbox.rebalance();
     this.changed();
@@ -490,8 +499,9 @@ export class Hub {
       if (!Number.isInteger(instance) || instance < 1 || instance > limit) throw new HttpError(400, `team: ${role} has instances 1–${limit}`);
       const live = this.sessions.instance(role, instance);
       if (live) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is already running (pid ${live.pid})`);
+      if (this.isStarting(role, instance)) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is starting`);
     } else {
-      for (let n = 1; n <= limit && instance === undefined; n++) if (!this.sessions.instance(role, n)) instance = n;
+      instance = this.freeSlot(role);
       if (instance === undefined) {
         const one = this.sessions.instance(role, 1);
         throw new HttpError(409, limit === 1 && one ? `team: ${role} is already running (pid ${one.pid})` : `team: all ${limit} ${role} instances are running`);
@@ -567,7 +577,9 @@ export class Hub {
   }
 
   unregister(key: string): void {
-    if (this.sessions.drop(key)) {
+    const session = this.sessions.drop(key);
+    if (session) {
+      if (session.pid !== process.pid && this.isAlive(session.pid)) this.exiting.set(`${session.role}#${session.instance}`, session.pid);
       this.inbox.rebalance();
       this.changed();
     }
@@ -870,6 +882,7 @@ export class Hub {
         maxInstances: r.maxInstances,
         model: r.model ?? null,
         effort: r.effort ?? null,
+        whenStopped: r.whenStopped,
       })),
       prefixes: Object.fromEntries(config.roleOfPrefix),
       verbs: Object.keys(config.raw.verbs ?? {}),
@@ -1010,6 +1023,21 @@ export class Hub {
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     const plan = this.launchPlan(role, opts);
+    const key = `${role}#${plan.instance}`;
+    this.starting.set(key, Date.now());
+    try {
+      return await this.launch(plan);
+    } catch (error) {
+      this.starting.delete(key);
+      throw error;
+    }
+  }
+
+  private async launch(plan: LaunchPlan): Promise<{ detail: string }> {
+    const config = this.requireConfig();
+    const role = plan.role;
+    const tmux = tmuxPath()!;
+    const omp = ompPath()!;
     const slot = worktreeSlot(config, this.root, role, plan.instance);
     if (slot) {
       try {
@@ -1027,6 +1055,77 @@ export class Hub {
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
     const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
     return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };
+  }
+
+  /** A slot whose start was launched less than STARTING_MS ago and that has not registered yet. */
+  private isStarting(role: string, instance: number): boolean {
+    const at = this.starting.get(`${role}#${instance}`);
+    return at !== undefined && Date.now() - at < STARTING_MS;
+  }
+
+  /** The first slot of `role` neither live nor starting. */
+  private freeSlot(role: string): number | undefined {
+    const limit = this.requireConfig().instanceLimit(role);
+    for (let n = 1; n <= limit; n++) if (!this.sessions.instance(role, n) && !this.isStarting(role, n)) return n;
+    return undefined;
+  }
+
+  /**
+   * Drops start and failure marks older than STARTING_MS and exiting omps that are gone; true when any went (their
+   * slots' items may start a session again).
+   */
+  private settleStarts(): boolean {
+    let settled = false;
+    for (const marks of [this.starting, this.wakeFailed]) {
+      for (const [key, at] of marks) {
+        if (Date.now() - at < STARTING_MS) continue;
+        marks.delete(key);
+        settled = true;
+      }
+    }
+    for (const [key, pid] of this.exiting) {
+      if (this.isAlive(pid)) continue;
+      this.exiting.delete(key);
+      settled = true;
+    }
+    return settled;
+  }
+
+  /**
+   * A wake, message or ping placed with no live session to take it starts one when its role has `whenStopped: "start"`:
+   * the addressed instance, else the first free slot. One start per slot at a time; a role with a start in flight takes
+   * its pool items when it registers. A failed start leaves the item queued and notifies the owner.
+   */
+  private startOnWake(item: InboxItem): void {
+    if (item.kind === "queue" || this.config?.roles.get(item.to.role)?.whenStopped !== "start") return;
+    const { role } = item.to;
+    let instance = item.to.instance;
+    if (instance === undefined) {
+      if (this.sessions.ofRole(role).length) return;
+      const limit = this.config.instanceLimit(role);
+      for (let n = 1; n <= limit; n++) if (this.isStarting(role, n)) return;
+      instance = this.freeSlot(role);
+    } else if (this.sessions.instance(role, instance) || this.isStarting(role, instance)) return;
+    if (instance === undefined) return;
+    const key = `${role}#${instance}`;
+    const failedAt = this.wakeFailed.get(key);
+    if (failedAt !== undefined && Date.now() - failedAt < STARTING_MS) return;
+    // A stopped omp still holds the session's lease until it exits; the tick that sees it gone retries.
+    const exiting = this.exiting.get(key);
+    if (exiting !== undefined && this.isAlive(exiting)) return;
+    this.exiting.delete(key);
+    const label = labelOf(this.config, role, instance);
+    const started = this.startSession(role, { instance });
+    // startSession marks the slot before its first await; this keeps the mark for a replaced (stubbed) start too.
+    if (!this.starting.has(key)) this.starting.set(key, Date.now());
+    started.then(
+      () => this.changed(),
+      (error: unknown) => {
+        this.starting.delete(key);
+        this.wakeFailed.set(key, Date.now());
+        this.notify("wake", `could not start ${label}`, `${(error as Error).message}; its ${item.kind} from ${item.from ?? "the hub"} stays in the inbox`);
+      },
+    );
   }
 
   /**
@@ -1066,7 +1165,7 @@ export class Hub {
     if (!tmuxPath()) throw new HttpError(501, "team: starting sessions from the board needs tmux");
     if (!ompPath()) throw new HttpError(501, "team: omp not found on the hub's PATH");
     const slots = [...config.roles.values()].flatMap((r) => Array.from({ length: r.maxInstances }, (_, i) => ({ role: r.name, instance: i + 1 })));
-    const idle = slots.filter((s) => !this.sessions.instance(s.role, s.instance));
+    const idle = slots.filter((s) => !this.sessions.instance(s.role, s.instance) && !this.isStarting(s.role, s.instance));
     if (!idle.length) return { detail: "every session is already running" };
     const failed: string[] = [];
     for (const s of idle) {
@@ -1104,6 +1203,8 @@ export class Hub {
       await Bun.sleep(100);
     }
     if (live && this.sessions.all().includes(live)) this.unregister(live.key);
+    // Its pending inbox may have started it already (whenStopped: "start").
+    if (this.isStarting(role, instance)) return { detail: `restarted ${label} for its pending inbox` };
     const started = await this.startSession(role, { instance });
     return { detail: `restarted ${label}: ${started.detail}` };
   }

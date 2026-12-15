@@ -88,8 +88,14 @@ session in tmux like the board's Start, and `"skip"` records a skipped run. Each
 Schedules page and in `omp-team schedules`. One run per schedule at a time; a fire missed while no hub ran runs once
 later (`catchUp`).
 
+A card wake, a comment ping or a `team_send` does not start a stopped session unless the role has `whenStopped: "start"`:
+then the hub opens the addressed instance (`role#2`), or the role's first free slot, in tmux like the board's Start, once
+per slot while it starts (up to 2 min). `"queue"` deliveries (verify-on-next-run) never start one. A failed start leaves
+the item in the inbox and notifies you; the Team page marks such roles "on wake", and their contract says "starts on
+wake". So a team can schedule only the first role of a flow and let the workflow bring the others up.
+
 **Notifications** (`notify`) reach you on the desktop (`notify-send`) and/or through your own command when an agent
-comments on a card with `owner` in `to`, when a scheduled run is skipped or its session closes mid-run, and (with `stuckMinutes`) when a
+comments on a card with `owner` in `to`, when a scheduled run is skipped or its session closes mid-run, when a start on wake fails, and (with `stuckMinutes`) when a
 session stays busy too long. The board's activity rail lists the recent ones.
 
 In a session: `/team` (status), `/team role <role>`, `/team unbind`, `/team who`, `/team board`.
@@ -147,7 +153,7 @@ from `src/config/schema.ts`; after changing that, run `bun run schema` (a test f
 |---|---|
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
 | `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
-| `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort? }`; `owner` is reserved for the human. `model` (`provider/id` as `omp models` lists it) and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them) |
+| `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort?, whenStopped? }`; `owner` is reserved for the human. `model` (`provider/id` as `omp models` lists it) and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them). `whenStopped` (`"start"` \| `"queue"`, default `"queue"`): `"start"` opens a session when a wake, message or ping arrives with none live to take it |
 | `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
 | `prefixes` | card id prefix → filing role |
 | `statuses` | ordered `{ id, description }` |

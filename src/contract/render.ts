@@ -115,7 +115,9 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
       "## Roles",
       "| role | title tag | instances | does |",
       "| --- | --- | --- | --- |",
-      ...[...config.roles.values()].map((r) => `| ${r.name} | ${r.emoji} ${r.tag} | ${r.maxInstances} | ${cell(r.description ?? "")} |`),
+      ...[...config.roles.values()].map(
+        (r) => `| ${r.name} | ${r.emoji} ${r.tag} | ${r.maxInstances}${r.whenStopped === "start" ? ", starts on wake" : ""} | ${cell(r.description ?? "")} |`,
+      ),
       `| ${OWNER} | (the human, via the board) | — | may do anything |`,
     ].join("\n"),
   );

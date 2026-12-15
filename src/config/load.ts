@@ -68,7 +68,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     const other = tags.get(def.tag);
     if (other) fail(`roles.${name}.tag`, `tag ${def.tag} is also used by ${other}`);
     tags.set(def.tag, name);
-    roles.set(name, { name, ...def, maxInstances: def.maxInstances ?? 1, worktree: def.worktree ?? false });
+    roles.set(name, { name, ...def, maxInstances: def.maxInstances ?? 1, worktree: def.worktree ?? false, whenStopped: def.whenStopped ?? "queue" });
   }
   if (!roles.size) fail("roles", "at least one role is needed");
 

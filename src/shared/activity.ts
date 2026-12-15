@@ -53,8 +53,8 @@ export function buildActivity(
     }
   }
   for (const n of src.notices) {
-    if (n.kind !== "owner-ping" && n.kind !== "stuck") continue;
-    items.push({ kind: "notice", at: n.at, actor: "hub", text: `${n.title}: ${n.text}`, tone: "info" });
+    if (n.kind !== "owner-ping" && n.kind !== "stuck" && n.kind !== "wake") continue;
+    items.push({ kind: "notice", at: n.at, actor: "hub", text: `${n.title}: ${n.text}`, tone: n.kind === "wake" ? "fail" : "info" });
   }
   items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   return items.slice(0, limit);

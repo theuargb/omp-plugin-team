@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import type { CompiledConfig } from "../config/schema.ts";
 import { isoNow } from "../shared/time.ts";
 
-export type NoticeKind = "owner-ping" | "schedule" | "stuck" | "env";
+export type NoticeKind = "owner-ping" | "schedule" | "stuck" | "env" | "wake";
 
 export interface Notice {
   at: string;

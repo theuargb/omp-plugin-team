@@ -51,9 +51,11 @@ export class Inbox {
   private recent: InboxItem[] = [];
   private taken = new Map<string, Taken>();
 
+  /** `onStranded`: an item was placed (enqueue, rebalance) with no live session to take it. */
   constructor(
     private readonly sessions: Sessions,
     private readonly files?: { inbox: string; acks: string },
+    private readonly onStranded?: (item: InboxItem) => void,
   ) {
     if (!files) return;
     mkdirSync(dirname(files.inbox), { recursive: true });
@@ -85,10 +87,14 @@ export class Inbox {
     if (item.to.instance !== undefined) {
       const target = this.sessions.instance(item.to.role, item.to.instance);
       if (target) this.sessions.wake(target);
+      else this.onStranded?.(item);
       return target;
     }
     const candidates = this.sessions.ofRole(item.to.role);
-    if (!candidates.length) return undefined;
+    if (!candidates.length) {
+      this.onStranded?.(item);
+      return undefined;
+    }
     const score = (s: Session) => [s.busy ? 1 : 0, this.forSession(s).length, s.instance];
     candidates.sort((a, b) => {
       const [x, y] = [score(a), score(b)];
@@ -100,10 +106,13 @@ export class Inbox {
     return target;
   }
 
-  /** Re-places pool items whose session is gone (or never had one). */
+  /** Re-places pool items whose session is gone (or never had one); reports items of a stopped instance as stranded. */
   rebalance(): void {
     for (const item of this.pending.values()) {
-      if (item.to.instance !== undefined) continue;
+      if (item.to.instance !== undefined) {
+        if (!this.sessions.instance(item.to.role, item.to.instance)) this.onStranded?.(item);
+        continue;
+      }
       const key = this.assigned.get(item.id);
       if (key && this.sessions.all().some((s) => s.key === key)) continue;
       this.assigned.delete(item.id);

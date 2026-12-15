@@ -225,6 +225,11 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
         <span title={state === "offline" ? "not running" : state}>
           <StatusDot state={state} label={null} />
         </span>
+        {state === "offline" && info.role?.whenStopped === "start" && (
+          <span className="shrink-0 text-[11px] text-muted-foreground" title="starts on wake: a card wake, message or ping starts this session">
+            on wake
+          </span>
+        )}
         {info.pending > 0 && (
           <span className="rounded bg-warn/15 px-1 text-[11px] leading-4 text-warn tabular-nums" title="undelivered inbox">
             {info.pending}
