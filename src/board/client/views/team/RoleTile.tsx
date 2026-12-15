@@ -4,8 +4,9 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { type BoardData, type CrewSlot, type WhoEntry } from "@/api.ts";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { NO_TMUX, startSession } from "@/actions.ts";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { NO_TMUX, interruptSession, restartSession, startSession, stopSession } from "@/actions.ts";
+import { ConfirmPopover } from "@/shell/ConfirmPopover.tsx";
 import { localWhen, when } from "@/format.ts";
 import { PageSummary } from "@/shell/PageBar.tsx";
 import { RowActions } from "@/shell/RowActions.tsx";
@@ -80,6 +81,31 @@ export function NewSessionButton({ data, slot, size = "xs" }: { data: BoardData;
   );
 }
 
+/** Interrupt / Restart / Stop of a live session (the role pane's session tab). */
+export function SessionControls({ data, slot, live }: { data: BoardData; slot: CrewSlot; live: WhoEntry }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = (name: string, fn: () => Promise<boolean>) => async () => {
+    setBusy(name);
+    await fn();
+    setBusy(null);
+  };
+  return (
+    <>
+      <Button size="sm" variant="outline" disabled={!live.busy || busy !== null} title={live.busy ? "end the current turn" : "idle"} onClick={run("interrupt", () => interruptSession(slot.role, slot.instance))}>
+        Interrupt
+      </Button>
+      <Button size="sm" variant="outline" disabled={!data.tmux || busy !== null} title={data.tmux ? "stop, then resume the same session" : NO_TMUX} onClick={run("restart", () => restartSession(slot.role, slot.instance))}>
+        {busy === "restart" ? "Restarting…" : "Restart"}
+      </Button>
+      <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" onConfirm={run("stop", () => stopSession(slot.role, slot.instance))}>
+        <Button size="sm" variant="destructive" disabled={busy !== null}>
+          Stop
+        </Button>
+      </ConfirmPopover>
+    </>
+  );
+}
+
 /** The two pages that show crew slots; both route as `<base>/$role?i=&tab=`. */
 export type Base = "/team" | "/town";
 
@@ -148,6 +174,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
   const state = !info.live ? "offline" : info.live.busy ? "working" : "idle";
   const focus = slot.focus ? data.cards.find((c) => c.id === slot.focus) : undefined;
   const mail = freshMail(data, slot, now);
+  const [stopOpen, setStopOpen] = useState(false);
   return (
     <div
       data-nav-key={slot.label}
@@ -183,16 +210,33 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
           <RowActions
             primary={
               info.live ? (
-                <Button size="xs" variant="outline" onClick={() => go("message")}>
-                  Message
-                </Button>
+                <>
+                  <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" open={stopOpen} onOpenChange={setStopOpen} onConfirm={() => void stopSession(slot.role, slot.instance)}>
+                    <button type="button" tabIndex={-1} aria-hidden className="size-0 p-0" />
+                  </ConfirmPopover>
+                  <Button size="xs" variant="outline" onClick={() => go("message")}>
+                    Message
+                  </Button>
+                </>
               ) : (
                 <StartButton data={data} slot={slot} variant="outline" />
               )
             }
             menu={
               <>
-                {info.kept && (
+                {info.live && (
+                  <>
+                    <DropdownMenuItem disabled={!info.live.busy} onClick={() => void interruptSession(slot.role, slot.instance)}>
+                      Interrupt turn
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled={!data.tmux} title={data.tmux ? undefined : NO_TMUX} onClick={() => void restartSession(slot.role, slot.instance)}>
+                      Restart
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setStopOpen(true)}>Stop…</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                {info.kept && !info.live && (
                   <DropdownMenuItem disabled={!data.tmux} onClick={() => void startSession(slot.role, slot.instance, true)}>
                     New session
                   </DropdownMenuItem>

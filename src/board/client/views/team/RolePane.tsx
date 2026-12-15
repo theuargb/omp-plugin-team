@@ -15,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { act } from "@/notify.ts";
 import type { TeamSearch } from "@/search.ts";
 import { Time } from "@/shell/Time.tsx";
-import { type Base, NewSessionButton, SlotStatus, StartButton, closeSlot, openSlot, slotInfo } from "./RoleTile.tsx";
+import { type Base, NewSessionButton, SessionControls, SlotStatus, StartButton, closeSlot, openSlot, slotInfo } from "./RoleTile.tsx";
 
 type Tab = TeamSearch["tab"];
 
@@ -92,8 +92,8 @@ function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
         {slot.branch && <KV k="Branch"><span className="font-mono">{slot.branch}</span></KV>}
       </dl>
       <div className="flex gap-2">
-        {!live && <StartButton data={data} slot={slot} size="sm" />}
-        <NewSessionButton data={data} slot={slot} size="sm" />
+        {live ? <SessionControls data={data} slot={slot} live={live} /> : <StartButton data={data} slot={slot} size="sm" />}
+        {!live && <NewSessionButton data={data} slot={slot} size="sm" />}
       </div>
       <p className="text-xs text-muted-foreground">Start opens a session in tmux session “{data.tmuxSession}”.</p>
       <ModelSetting data={data} slot={slot} />

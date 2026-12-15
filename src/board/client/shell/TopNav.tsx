@@ -1,4 +1,5 @@
-// The app's one header row: project + hub status, the page tabs (icon + label, grouped), ⌘K, pings, activity, theme.
+// The app's one header row: project + hub status, the page tabs (icon + label, grouped), ⌘K, pings, activity, theme,
+// accounts.
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { BellIcon, MonitorIcon, MoonIcon, PanelRightIcon, SearchIcon, SunIcon } from "lucide-react";
@@ -12,6 +13,7 @@ import type { Health } from "../../../shared/protocol.ts";
 import { api, useBoard } from "../api.ts";
 import { useLiveFeed } from "../live.ts";
 import { useTheme } from "../theme.ts";
+import { Accounts } from "./Accounts.tsx";
 import { navGroups } from "./nav.ts";
 import { Time } from "./Time.tsx";
 
@@ -138,6 +140,7 @@ export function TopNav({ onSearch, onToggleActivity, activity }: { onSearch: () 
         <PanelRightIcon />
       </Button>
       <ThemeToggle />
+      <Accounts />
     </header>
   );
 }

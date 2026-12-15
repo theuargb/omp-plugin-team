@@ -266,6 +266,13 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     const b = await body(req);
     return json(await hub.startSession(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
   }
+  if (method === "POST" && parts[1] === "sessions" && (parts[2] === "stop" || parts[2] === "interrupt" || parts[2] === "restart")) {
+    const b = await body(req);
+    const role = str(b.role, "role");
+    const instance = optInstance(b.instance) ?? 1;
+    return json(parts[2] === "restart" ? await hub.restartSession(role, instance) : hub.controlSession(role, instance, parts[2]));
+  }
+  if (method === "GET" && parts[1] === "usage") return json(await hub.usage(url.searchParams.get("refresh") === "1"));
   if (method === "POST" && parts[1] === "env" && parts[2] === "action") {
     const b = await body(req);
     return json(await hub.envAction(undefined, envRequest(b), envWait(b.wait)));

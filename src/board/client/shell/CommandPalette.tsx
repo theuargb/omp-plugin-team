@@ -1,8 +1,8 @@
-// ⌘K: jump to any view or card, and run the owner's actions (start sessions, env actions, schedules, theme).
+// ⌘K: jump to any view or card, and run the owner's actions (start/stop sessions, env actions, schedules, theme).
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { NO_TMUX, envAction, runSchedule, setNewCardOpen, startSession } from "../actions.ts";
+import { NO_TMUX, envAction, interruptSession, restartSession, runSchedule, setNewCardOpen, startSession, stopSession } from "../actions.ts";
 import { useBoard } from "../api.ts";
 import { setTheme } from "../theme.ts";
 import { navItems } from "./nav.ts";
@@ -104,6 +104,32 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                       </CommandItem>
                     );
                   })}
+                {data.who.sessions.flatMap((s) => [
+                  <CommandItem
+                    key={`${s.label}-restart`}
+                    value={`Restart ${s.label}`}
+                    disabled={!data.tmux}
+                    keywords={data.tmux ? undefined : [NO_TMUX]}
+                    onSelect={run(() => restartSession(s.role, s.instance))}
+                  >
+                    Restart {s.label}
+                    {!data.tmux && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
+                  </CommandItem>,
+                  ...(s.busy
+                    ? [
+                        <CommandItem key={`${s.label}-interrupt`} value={`Interrupt ${s.label}`} onSelect={run(() => interruptSession(s.role, s.instance))}>
+                          Interrupt {s.label}
+                        </CommandItem>,
+                      ]
+                    : []),
+                  <CommandItem
+                    key={`${s.label}-stop`}
+                    value={`Stop ${s.label}`}
+                    onSelect={() => setConfirm({ label: `Stop ${s.label}`, run: () => void stopSession(s.role, s.instance) })}
+                  >
+                    Stop {s.label}…
+                  </CommandItem>,
+                ])}
                 {data.roles.map((r) => (
                   <CommandItem
                     key={r.name}

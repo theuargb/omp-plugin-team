@@ -424,6 +424,11 @@ export default function ompTeam(pi: ExtensionAPI): void {
         if (signal.aborted) return;
         for (const d of r.deliveries) deliver(d);
         if (r.deliveries.length) await state.client.post(`/sessions/${encodeURIComponent(bound.key)}/ack`, { ids: r.deliveries.map((d) => d.id) });
+        if (r.control === "interrupt") ctx.abort();
+        if (r.control === "stop") {
+          ctx.shutdown();
+          return;
+        }
         await applyModel(state, ctx, r.model);
         await checkHealth(state, ctx);
       } catch (error) {

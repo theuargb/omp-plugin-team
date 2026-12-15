@@ -30,6 +30,7 @@ import type {
   RoleModel,
   RosterView,
   SendResponse,
+  SessionControl,
   WhoResponse,
 } from "../shared/protocol.ts";
 import { roleModelKey } from "../shared/protocol.ts";
@@ -54,7 +55,7 @@ import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
 import { Inbox, type InboxItem } from "./inbox.ts";
 import { type Notice, Notifier } from "./notify.ts";
-import { leaseHeld, listModels, type ModelOption, ompPath } from "./omp.ts";
+import { leaseHeld, listModels, type ModelOption, ompPath, readUsage, tmuxPath, type UsageView } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
@@ -157,6 +158,10 @@ export interface HubOptions {
   /** Write inbox/acks/router state under the state dir (off in some tests). Default true. */
   persist?: boolean;
   isAlive?: (pid: number) => boolean;
+  /** Ends a session that ignored a stop request. Default SIGTERM. */
+  kill?: (pid: number) => void;
+  /** How long a stopping session gets to exit on its own. Default 10 s. */
+  stopGraceMs?: number;
   version?: string;
 }
 
@@ -194,12 +199,20 @@ export class Hub {
   private lastWrite = new Map<string, string>();
   private lastLocks = "";
   private modelCache?: { at: number; models: ModelOption[] };
+  private usageCache?: { at: number; view: UsageView };
+  private usageInflight?: Promise<UsageView>;
+  private readonly isAlive: (pid: number) => boolean;
+  private readonly kill: (pid: number) => void;
+  private readonly stopGraceMs: number;
 
   constructor(
     readonly root: string,
     options: HubOptions = {},
   ) {
     this.version = options.version ?? "0.0.0";
+    this.isAlive = options.isAlive ?? pidAlive;
+    this.kill = options.kill ?? ((pid) => process.kill(pid, "SIGTERM"));
+    this.stopGraceMs = options.stopGraceMs ?? 10_000;
     this.reloadConfig(true);
     const files = hubFiles(stateDir(root, this.config?.stateDir));
     const persist = options.persist ?? true;
@@ -438,6 +451,26 @@ export class Hub {
     return models;
   }
 
+  /** Every authenticated omp account with its usage limits (`omp usage`), cached for a minute. */
+  async usage(refresh: boolean): Promise<UsageView> {
+    if (!refresh && this.usageCache && Date.now() - this.usageCache.at < 60_000) return this.usageCache.view;
+    const omp = ompPath();
+    if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    if (this.usageInflight) {
+      const view = await this.usageInflight;
+      if (!refresh) return view;
+    }
+    const read = readUsage(omp, this.root, refresh);
+    this.usageInflight = read;
+    try {
+      const view = await read;
+      this.usageCache = { at: Date.now(), view };
+      return view;
+    } finally {
+      if (this.usageInflight === read) this.usageInflight = undefined;
+    }
+  }
+
   /** What a live session reports it runs on. */
   setSessionModel(key: string, model: string | undefined, effort: string | undefined): void {
     const session = this.sessions.get(key);
@@ -559,6 +592,12 @@ export class Hub {
     const answer = (deliveries: PollResponse["deliveries"]): PollResponse => ({ deliveries, model: this.roleModel(session.role) });
     try {
       for (;;) {
+        // Before the inbox: a stopping session takes no deliveries (they rebalance when it unregisters).
+        if (session.control) {
+          const control = session.control;
+          session.control = undefined;
+          return { ...answer([]), control };
+        }
         const items = this.inbox.take(session);
         if (items.length) return answer(items.map((i) => ({ id: i.id, kind: i.kind, content: i.content })));
         if (seenModel !== undefined && seenModel !== roleModelKey(this.roleModel(session.role))) return answer([]);
@@ -839,7 +878,7 @@ export class Hub {
       inbox: this.inbox.all().map((i) => ({ ...i, to: labelOf(config, i.to.role, i.to.instance) })),
       locks: readLocks(config, this.root),
       reports: [...config.reports].map(([id, r]) => ({ id, title: r.title, kind: r.kind })),
-      tmux: Bun.which("tmux") !== null,
+      tmux: tmuxPath() !== null,
       tmuxSession: config.tmuxSession,
       roster: this.rosterView(),
       schedules: this.scheduler.list(config),
@@ -966,7 +1005,7 @@ export class Hub {
   async startSession(role: string, opts: { instance?: number; fresh?: boolean } = {}): Promise<{ detail: string }> {
     const config = this.requireConfig();
     if (!config.instanceLimit(role)) throw new HttpError(404, `team: unknown role ${role}`);
-    const tmux = Bun.which("tmux");
+    const tmux = tmuxPath();
     if (!tmux) throw new HttpError(501, "team: starting sessions from the board needs tmux");
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
@@ -988,6 +1027,57 @@ export class Hub {
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
     const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
     return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };
+  }
+
+  /**
+   * Asks a live session (through its next poll) to end its turn or exit. A stop that has not unregistered after the
+   * grace period gets SIGTERM (an omp on an older extension, or a wedged one).
+   */
+  controlSession(role: string, instance: number, action: SessionControl): { detail: string } {
+    const config = this.requireConfig();
+    if (!config.instanceLimit(role)) throw new HttpError(404, `team: unknown role ${role}`);
+    const label = labelOf(config, role, instance);
+    const live = this.sessions.instance(role, instance);
+    if (!live) throw new HttpError(409, `team: ${label} is not running`);
+    if (action === "interrupt") {
+      if (!live.busy) throw new HttpError(409, `team: ${label} is idle`);
+      live.control = "interrupt";
+      this.sessions.wake(live);
+      return { detail: `interrupting ${label}'s turn` };
+    }
+    if (live.stopAt !== undefined) return { detail: `${label} is already stopping` };
+    live.stopAt = Date.now();
+    live.control = "stop";
+    this.sessions.wake(live);
+    setTimeout(() => {
+      if (!this.sessions.all().includes(live) || live.pid === process.pid || !this.isAlive(live.pid)) return;
+      try {
+        this.kill(live.pid);
+      } catch {
+        // exited meanwhile
+      }
+    }, this.stopGraceMs).unref();
+    return { detail: `stopping ${label} (pid ${live.pid})` };
+  }
+
+  /** Stops a live session, waits for its omp to exit, and resumes the same session in tmux. */
+  async restartSession(role: string, instance: number): Promise<{ detail: string }> {
+    const config = this.requireConfig();
+    if (!config.instanceLimit(role)) throw new HttpError(404, `team: unknown role ${role}`);
+    if (!tmuxPath()) throw new HttpError(501, "team: starting sessions from the board needs tmux");
+    if (!ompPath()) throw new HttpError(501, "team: omp not found on the hub's PATH");
+    const label = labelOf(config, role, instance);
+    const live = this.sessions.instance(role, instance);
+    this.controlSession(role, instance, "stop");
+    // The pid, not the unregister: the extension unregisters before omp exits, and a held lease blocks the resume.
+    const deadline = Date.now() + this.stopGraceMs + 5_000;
+    while (live && this.isAlive(live.pid)) {
+      if (Date.now() > deadline) throw new HttpError(504, `team: ${label} did not stop`);
+      await Bun.sleep(100);
+    }
+    if (live && this.sessions.all().includes(live)) this.unregister(live.key);
+    const started = await this.startSession(role, { instance });
+    return { detail: `restarted ${label}: ${started.detail}` };
   }
 
   schedules() {

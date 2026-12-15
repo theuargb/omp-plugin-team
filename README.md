@@ -114,6 +114,8 @@ You need [bun](https://bun.sh) and omp 19.5 or later.
   to any card or page.
 - **Model per role:** set the model and the reasoning effort of each role on the board. Running sessions change at
   once.
+- **Session control:** start, interrupt, restart or stop a role's session from the board (Team page or ⌘K).
+- **Accounts:** the header's account button lists every omp account on the machine with its usage limits.
 - **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the
   message waits in its inbox.
 - **Environments:** the hub starts and stops your dev servers and tasks. You set which roles can use each one.

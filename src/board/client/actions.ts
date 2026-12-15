@@ -8,6 +8,12 @@ export const NO_TMUX = "needs tmux on the hub's PATH";
 export const startSession = (role: string, instance: number, fresh: boolean) =>
   act(async () => (await api<{ detail: string }>("POST", "sessions/start", { role, instance, fresh })).detail);
 
+const control = (path: "stop" | "interrupt" | "restart", role: string, instance: number) =>
+  act(async () => (await api<{ detail: string }>("POST", `sessions/${path}`, { role, instance })).detail);
+export const stopSession = (role: string, instance: number) => control("stop", role, instance);
+export const interruptSession = (role: string, instance: number) => control("interrupt", role, instance);
+export const restartSession = (role: string, instance: number) => control("restart", role, instance);
+
 export interface EnvActionBody {
   action: string;
   service?: string;

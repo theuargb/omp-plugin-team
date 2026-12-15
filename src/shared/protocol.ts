@@ -44,7 +44,11 @@ export interface RegisterResponse {
 export interface PollResponse {
   deliveries: Delivery[];
   model: RoleModel;
+  /** The owner asked this omp to end its turn or exit. */
+  control?: SessionControl;
 }
+
+export type SessionControl = "stop" | "interrupt";
 
 export interface Health {
   version: string;

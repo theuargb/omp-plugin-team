@@ -10,7 +10,7 @@ export type { Notice } from "../../hub/notify.ts";
 export type { EnvActionResponse, EnvView } from "../../env/types.ts";
 export type { LockState } from "../../locks/locks.ts";
 export type { PromptFile } from "../../hub/prompts.ts";
-export type { ModelOption } from "../../hub/omp.ts";
+export type { ModelOption, UsageAccount, UsageView } from "../../hub/omp.ts";
 export type { ReportFile, RunCard } from "../../hub/reports.ts";
 export type { RunRecord, ScheduleView } from "../../schedule/scheduler.ts";
 export type { SendResponse, WhoEntry } from "../../shared/protocol.ts";
