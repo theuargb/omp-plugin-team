@@ -1,44 +1,30 @@
 // The omp binary the hub launches, and its session lease check (is a session open in a running omp?).
-import { EFFORTS, type Effort } from "../shared/protocol.ts";
+import { CHAT_MODEL_ROLE_IDS, KIND_ROLE_IDS } from "@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser";
 import { HttpError } from "./errors.ts";
 
-/** A chat model the board offers for a role, with the thinking levels it supports. */
-export interface ModelOption {
-  selector: string;
-  name: string;
-  provider: string;
-  efforts: Effort[];
+/** An omp model role a team role can run on (`@<role>`): omp resolves it, its effort and its retry fallbacks. */
+export interface ModelRoleOption {
+  role: string;
+  /** The role's `modelRoles` value; absent: omp picks the role's model automatically. */
+  assigned?: string;
 }
 
-interface CatalogModel {
-  provider: string;
-  kind: string;
-  selector: string;
-  name: string;
-  reasoning?: boolean;
-  thinking?: string[] | null;
-}
-
-/** The chat models `omp models --json` lists (cwd: the team root, so project model config applies). */
-export async function listModels(omp: string, cwd: string): Promise<ModelOption[]> {
-  const proc = Bun.spawn([omp, "models", "--json"], { cwd, stdout: "pipe", stderr: "pipe" });
+/** omp's chat model roles: the built-ins, then custom roles `modelRoles` assigns (cwd: the team root, so project config applies). */
+export async function listModelRoles(omp: string, cwd: string): Promise<ModelRoleOption[]> {
+  const proc = Bun.spawn([omp, "config", "get", "modelRoles", "--json"], { cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new HttpError(502, `team: omp models failed: ${stderr.trim() || stdout.trim()}`);
-  let models: CatalogModel[];
+  if (code !== 0) throw new HttpError(502, `team: omp config get modelRoles failed: ${stderr.trim() || stdout.trim()}`);
+  let parsed: unknown;
   try {
-    models = (JSON.parse(stdout) as { models: CatalogModel[] }).models;
+    parsed = JSON.parse(stdout);
   } catch {
-    throw new HttpError(502, `team: omp models printed no JSON: ${stdout.slice(0, 200)}`);
+    throw new HttpError(502, `team: omp config get modelRoles printed no JSON: ${stdout.slice(0, 200)}`);
   }
-  const known = new Set<string>(EFFORTS);
-  return models
-    .filter((m) => m.kind === "chat")
-    .map((m) => ({
-      selector: m.selector,
-      name: m.name,
-      provider: m.provider,
-      efforts: m.reasoning ? (["off", ...(m.thinking ?? []).filter((t) => known.has(t))] as Effort[]) : [],
-    }));
+  const value = parsed && typeof parsed === "object" && "value" in parsed ? parsed.value : undefined;
+  const assigned: Record<string, unknown> = value && typeof value === "object" ? { ...value } : {};
+  const kinds = new Set<string>(KIND_ROLE_IDS);
+  const roles = [...new Set<string>([...CHAT_MODEL_ROLE_IDS, ...Object.keys(assigned).filter((r) => !kinds.has(r))])];
+  return roles.map((role) => (typeof assigned[role] === "string" ? { role, assigned: assigned[role] } : { role }));
 }
 
 /** One usage window of an account: how much of it is spent and when it resets. */

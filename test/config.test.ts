@@ -65,7 +65,9 @@ describe("config", () => {
     const qa = (extra: string) => base.replace('"tag": "QA",', `"tag": "QA", ${extra}`);
     const def = parseConfig(qa('"model": "anthropic/claude-x", "effort": "high",')).roles.get("qa")!;
     expect(def).toMatchObject({ model: "anthropic/claude-x", effort: "high" });
+    expect(parseConfig(qa('"model": "@slow",')).roles.get("qa")!.model).toBe("@slow");
     expect(() => parseConfig(qa('"model": "opus",'))).toThrow(/<provider>\/<id>/);
+    expect(() => parseConfig(qa('"model": "@slow/x",'))).toThrow(ConfigError);
     expect(() => parseConfig(qa('"effort": "huge",'))).toThrow(ConfigError);
   });
 

@@ -14,7 +14,7 @@ import { envDetail, envLine } from "./env/format.ts";
 import { ENV_ACTIONS, type EnvAction, type EnvActionResponse, type EnvView } from "./env/types.ts";
 import { acquire, type LockSpec, LockTimeoutError, lockDirs, readLocks, specsFor } from "./locks/locks.ts";
 import { configPath, findTeamRoot, serviceFile, serviceName, stateDir } from "./shared/paths.ts";
-import type { Health, LaunchPlan, RosterView, WhoResponse } from "./shared/protocol.ts";
+import { type Health, type LaunchPlan, launchModelArgs, type RosterView, type WhoResponse } from "./shared/protocol.ts";
 import { countCards, formatReport, PLUGIN_DIR, PRESETS, type Preset, renderConfig, runInit } from "./setup/init.ts";
 import { installService, lingerOff, serviceState, serviceVerb, stopHub, uninstallService, waitHealthy } from "./setup/service.ts";
 import { listWorktrees, prepareWorktree, removeWorktree, slotOf, worktreeSlot } from "./worktree/worktree.ts";
@@ -77,7 +77,9 @@ async function startCommand(args: string[]): Promise<void> {
   const slot = worktreeSlot(config, root, role, plan.instance);
   if (slot) await prepareVerbose(config, root, slot);
   console.error(`omp-team: ${plan.label} ${plan.resumed ? "resumes" : "starts new"} session ${plan.sessionId}${plan.cwd === root ? "" : ` in ${plan.cwd}`}`);
-  const child = Bun.spawn(["omp", "--session-id", plan.sessionId, ...rest], {
+  const own = rest.some((a) => a === "--model" || a.startsWith("--model="));
+  const model = own ? [] : launchModelArgs(config.roles.get(role)?.model ?? null);
+  const child = Bun.spawn(["omp", "--session-id", plan.sessionId, ...model, ...rest], {
     cwd: plan.cwd,
     stdio: ["inherit", "inherit", "inherit"],
     env: { ...process.env, OMP_TEAM_ROLE: role, OMP_TEAM_INSTANCE: String(plan.instance) },

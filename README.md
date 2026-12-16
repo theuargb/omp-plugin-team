@@ -71,7 +71,7 @@ Messages fly to their recipients as envelopes.
 
 ## How to use
 
-You need [bun](https://bun.sh) and omp 19.5 or later.
+You need [Bun](https://bun.sh) 1.4.4 or later and omp 19.5.1 or later.
 
 1. Install the plugin:
 
@@ -114,6 +114,8 @@ You need [bun](https://bun.sh) and omp 19.5 or later.
   to any card or page.
 - **Model per role:** set the model and the reasoning effort of each role on the board. Running sessions change at
   once.
+- **Waiting on you:** the bell lists questions from running roles and card pings. Click a question to answer
+  in the role's Session tab, or answer in its terminal. Cancelling the question ends that turn.
 - **Session control:** start, interrupt, restart or stop a role's session from the board (Team page or ⌘K).
 - **Accounts:** the header's account button lists every omp account on the machine with its usage limits.
 - **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the

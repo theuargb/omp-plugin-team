@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { CompiledConfig } from "../config/schema.ts";
 import type { RegisterRequest, SessionControl } from "../shared/protocol.ts";
+import type { PendingAsk } from "./asks.ts";
 import { HttpError } from "./errors.ts";
 
 export interface Session {
@@ -23,6 +24,7 @@ export interface Session {
   polls: number;
   /** Owner request the next poll delivers. */
   control?: SessionControl;
+  ask?: PendingAsk;
   /** When a stop was requested (set once). */
   stopAt?: number;
   waiters: Set<() => void>;
@@ -90,6 +92,7 @@ export class Sessions {
     const session = this.byKey.get(key);
     if (!session) return undefined;
     this.byKey.delete(key);
+    session.ask?.close(false);
     this.wake(session);
     return session;
   }

@@ -105,6 +105,16 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
       );
     }
     const sessionKey = parts[1] ?? "";
+    if (method === "POST" && parts[2] === "ask") {
+      const b = await body(req);
+      const id = str(b.id, "id");
+      if (parts.length === 3) return json(await hub.waitAsk(sessionKey, id, str(b.html, "html"), req.signal));
+      if (parts.length === 4 && parts[3] === "settle") {
+        if (typeof b.accepted !== "boolean") throw new HttpError(400, "team: accepted must be boolean");
+        hub.settleAsk(sessionKey, id, b.accepted);
+        return json({ ok: true });
+      }
+    }
     if (method === "POST" && parts[2] === "unregister") return json((hub.unregister(sessionKey), { ok: true }));
     if (method === "POST" && parts[2] === "state") {
       const b = await body(req);
@@ -118,7 +128,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
       // The session's turn state at poll time (`turn=` = idle): heals a lost state post within one poll.
       const turn = url.searchParams.get("turn");
       if (turn !== null) hub.setBusy(sessionKey, turn !== "", turn ? Date.parse(turn) : undefined);
-      return json(await hub.poll(sessionKey, Number.isFinite(timeout) ? timeout : 25_000, req.signal, seen));
+      return json(await hub.poll(sessionKey, Number.isFinite(timeout) ? timeout : 25_000, req.signal, seen, url.searchParams.get("hold") === "1"));
     }
     if (method === "POST" && parts[2] === "ack") return json((hub.ack(sessionKey, optStrings((await body(req)).ids, "ids") ?? []), { ok: true }));
   }
@@ -232,6 +242,9 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     throw new HttpError(404, "not found");
   }
   if (method === "GET" && parts[1] === "board") return json(await hub.board());
+  if (method === "POST" && parts.length === 4 && parts[1] === "asks" && parts[3] === "answer") {
+    return json(await hub.answerAsk(parts[2], await body(req)));
+  }
   if (method === "GET" && parts[1] === "health") return json(hub.health());
   if (method === "GET" && parts[1] === "activity") return json({ items: hub.activity(Number(url.searchParams.get("limit") ?? 200)) });
   if (method === "GET" && parts[1] === "events") return changeStream(hub, req.signal);
@@ -240,7 +253,7 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     return json({ events: hub.events.history(parts[2]) });
   }
   if (method === "GET" && parts[1] === "prompts") return json({ prompts: hub.prompts() });
-  if (method === "GET" && parts[1] === "models") return json({ models: await hub.models(url.searchParams.get("refresh") === "1") });
+  if (method === "GET" && parts[1] === "model-roles") return json({ roles: await hub.modelRoles(url.searchParams.get("refresh") === "1") });
   if (method === "POST" && parts[1] === "roles" && parts[2] && parts[3] === "model") {
     const b = await body(req);
     const field = (v: unknown) => {

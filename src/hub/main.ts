@@ -61,7 +61,8 @@ const socketServer = Bun.serve({
   unix: sock,
   fetch(req, server) {
     // Long polls hold a request for up to 60 s; the default idle timeout is 10 s. Env actions wait up to 600 s.
-    server.timeout(req, new URL(req.url).pathname === "/env/action" ? 0 : 120);
+    const path = new URL(req.url).pathname;
+    server.timeout(req, path === "/env/action" || /^\/sessions\/[^/]+\/ask$/.test(path) ? 0 : 120);
     return handleSocketGuarded(req);
   },
 });

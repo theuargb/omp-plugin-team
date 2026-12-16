@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Team of role agents for oh-my-pi: role-bound sessions, a card workflow engine, role-addressed messaging and a board",
   "type": "module",
+  "engines": { "bun": ">=1.4.4" },
   "private": true,
   "license": "MIT",
   "omp": {
@@ -24,6 +25,7 @@
     "@isora/assets": "0.1.0",
     "@isora/core": "0.1.0",
     "@isora/react": "0.1.0",
+    "@oh-my-pi/pi-coding-agent": "19.5.1",
     "@shadcn/react": "^0.3.1",
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-router": "^1.171.0",
@@ -48,7 +50,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-coding-agent": "19.5.1",
+    "@oh-my-pi/pi-ai": "19.5.1",
     "@types/bun": "latest",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

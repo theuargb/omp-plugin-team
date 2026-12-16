@@ -6,7 +6,10 @@ export type DeliveryKind = "message" | "wake" | "queue" | "ping";
 export const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-/** A role's configured model and effort; null = unset (the session keeps its own). */
+/**
+ * A role's configured model and effort; null = unset (the session keeps its own).
+ * `model` is an omp model role (`@slow`: omp resolves its model, effort and retry fallbacks) or a fixed `provider/id`.
+ */
 export interface RoleModel {
   model: string | null;
   effort: Effort | null;
@@ -14,10 +17,47 @@ export interface RoleModel {
 
 export const roleModelKey = (m: RoleModel): string => `${m.model ?? ""}|${m.effort ?? ""}`;
 
+/** The omp model role a `model` setting names (`@slow` → `slow`), if it names one. */
+export const modelRoleOf = (model: string | null): string | undefined => (model?.startsWith("@") ? model.slice(1) : undefined);
+
+/** omp flags a role session launches with: `--model @<role>` binds it to that omp model role from its first turn. */
+export const launchModelArgs = (model: string | null): string[] => {
+  const role = modelRoleOf(model);
+  return role ? ["--model", `@${role}`] : [];
+};
+
 export interface Delivery {
   id: string;
   kind: DeliveryKind;
   content: string;
+}
+
+/** Browser answers refer to field and option positions, never to tool-supplied keys. */
+export type AskInput =
+  | { kind: "text"; text: string }
+  | { kind: "choice"; checked: number[]; other?: string; notes?: { index: number; text: string }[] }
+  | { kind: "card"; verdict: boolean | null; note?: string };
+export type AskDecision = { action: "cancel" } | { action: "submit"; inputs: AskInput[] };
+export type AskReply =
+  | { action: "cancel" }
+  | {
+      action: "submit";
+      data: Record<string, string | number | boolean | string[]>;
+      notes?: { name: string; question: string; option: string; value?: string | boolean; text: string }[];
+    };
+export type AskField = { question: string; context: string } & (
+  | { kind: "text"; type: string; value: string; placeholder: string; required: boolean; multiline: boolean }
+  | { kind: "choice"; multi: boolean; select: boolean; other: boolean; required: boolean; options: { label: string; checked: boolean; disabled: boolean }[] }
+  | { kind: "card"; yes: string; no: string }
+);
+export interface BoardAsk {
+  id: string;
+  label: string;
+  role: string;
+  instance: number;
+  at: string;
+  fields: AskField[];
+  hasMedia: boolean;
 }
 
 export interface RegisterRequest {

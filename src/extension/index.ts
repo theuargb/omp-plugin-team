@@ -10,7 +10,10 @@ import { envDetail, envLine } from "../env/format.ts";
 import type { EnvActionResponse, EnvView } from "../env/types.ts";
 import {
   type Delivery,
+  EFFORTS,
+  type Effort,
   type Health,
+  modelRoleOf,
   type PolicyCheckResponse,
   type PollResponse,
   type RegisterResponse,
@@ -19,13 +22,14 @@ import {
   type SendResponse,
   type WhoResponse,
 } from "../shared/protocol.ts";
+import { registerAsk } from "./ask.ts";
 import { checkToolCall } from "./guard.ts";
 import { applyTitle, titleOnInput } from "./title.ts";
 
 const ROLE_ENTRY = "omp-team.role";
 const MESSAGE_TYPE = "omp-team";
 const POLL_TIMEOUT_MS = 25_000;
-const RETRY_MS = 2_000;
+const RETRY_MS = HubClient.RETRY_MS;
 const HEALTH_EVERY_MS = 30_000;
 const POLICY_TIMEOUT_MS = 1_000;
 const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
@@ -51,6 +55,12 @@ interface Bound {
   trackerDir: string;
 }
 
+interface Admission {
+  text: string;
+  ids: string[];
+  phase: "submitting" | "accepted" | "failed";
+}
+
 interface SessionState {
   sessionId: string;
   root: string;
@@ -63,6 +73,7 @@ interface SessionState {
   lastHealth: number;
   /** roleModelKey of the role model setting last applied to this session. */
   appliedModel?: string;
+  admission?: Admission;
   /** ISO start of the turn in progress; sent on (re-)registration so a hub restart mid-turn keeps the session busy. */
   busySince?: string;
 }
@@ -336,6 +347,8 @@ export default function ompTeam(pi: ExtensionAPI): void {
     return found;
   }
 
+  let askRegistered = false;
+
   async function bind(state: SessionState, role: string, ctx: ExtensionContext, preferredInstance?: number): Promise<void> {
     await state.client.ensureHub();
     const r = await state.client.post<RegisterResponse>("/sessions/register", {
@@ -350,7 +363,16 @@ export default function ompTeam(pi: ExtensionAPI): void {
     const stored = storedRole(ctx);
     if (stored?.role !== role || stored.instance !== r.instance) pi.appendEntry(ROLE_ENTRY, { role, instance: r.instance });
     await applyTitle(pi, r.titlePrefix, role);
-    await applyModel(state, ctx, r.model);
+    await applyModel(state, ctx, r.model, true);
+    if (ctx.hasUI && ctx.agent.kind !== "sub" && !askRegistered) {
+      askRegistered = true;
+      if (!pi.pi.AskTool || !pi.pi.recoverAskHtml) ctx.ui.notify("team: board asks require omp 19.5.1", "warning");
+      else registerAsk(pi, (current) => {
+        const live = stateOf(current);
+        if (!live?.bound || !live.abort) return;
+        return { client: live.client, signal: live.abort.signal, key: () => live.bound?.key };
+      });
+    }
     startPolling(state, ctx);
   }
 
@@ -359,26 +381,44 @@ export default function ompTeam(pi: ExtensionAPI): void {
     return { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, effort: pi.getThinkingLevel() };
   }
 
-  /** Switches the session to the role's configured model and effort when that setting changed; never throws. */
-  async function applyModel(state: SessionState, ctx: ExtensionContext, m: RoleModel): Promise<void> {
+  /**
+   * Switches the session to the role's configured model and effort when that setting changed; never throws.
+   * An omp model role (`@slow`) resolves the way omp does (its priority list when unassigned) and brings its own
+   * effort unless the team sets one; a session already on that model (launched with `--model @slow`) keeps it,
+   * and with it the role omp recorded for its retry fallbacks. `registered`: the hub has just (re)created this session's
+   * record, which knows no model yet, so the running model is reported even when the setting is unchanged.
+   */
+  async function applyModel(state: SessionState, ctx: ExtensionContext, m: RoleModel, registered = false): Promise<void> {
     const key = roleModelKey(m);
-    if (state.appliedModel === key) return;
+    const changed = state.appliedModel !== key;
+    if (!changed && !registered) return;
     state.appliedModel = key;
     const role = state.bound?.role ?? "?";
     try {
-      if (m.model) {
-        const slash = m.model.indexOf("/");
-        const found = ctx.modelRegistry.find(m.model.slice(0, slash), m.model.slice(slash + 1));
-        if (!found) ctx.ui.notify(`team: model ${m.model} (roles.${role}.model) is not in this omp's model list`, "warning");
-        else if (!(await pi.setModel(found))) ctx.ui.notify(`team: no API key for ${m.model}`, "warning");
+      let effort: string | undefined = changed ? (m.effort ?? undefined) : undefined;
+      if (changed && m.model) {
+        const found = ctx.models.resolve(m.model);
+        const current = ctx.models.current();
+        const onIt = current?.provider === found?.provider && current?.id === found?.id;
+        if (!found) ctx.ui.notify(`team: ${m.model} (roles.${role}.model) resolves to no model this omp can use`, "warning");
+        else if (onIt || (await pi.setModel(found))) effort ??= roleEffort(ctx, modelRoleOf(m.model));
+        else ctx.ui.notify(`team: no API key for ${found.provider}/${found.id}`, "warning");
       }
       // After the model: a model switch can reset the thinking level.
-      if (m.effort) pi.setThinkingLevel(m.effort as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
+      if (effort) pi.setThinkingLevel(effort as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
       const bound = state.bound;
       if (bound) await state.client.post(`/sessions/${encodeURIComponent(bound.key)}/state`, activeModel(ctx));
     } catch (error) {
       ctx.ui.notify(`team: could not apply ${role}'s model setting: ${errorText(error)}`, "warning");
     }
+  }
+
+  /** The effort an omp model role's assignment names (`modelRoles.slow: provider/id:high` → `high`). */
+  function roleEffort(ctx: ExtensionContext, role: string | undefined): Effort | undefined {
+    if (!role) return undefined;
+    const value = (ctx.modelRegistry.mirrorInputs().settings ?? pi.pi.settings).getModelRole(role);
+    const level = value?.slice(value.lastIndexOf(":") + 1);
+    return EFFORTS.find((e) => e === level);
   }
 
   function startPolling(state: SessionState, ctx: ExtensionContext): void {
@@ -393,6 +433,43 @@ export default function ompTeam(pi: ExtensionAPI): void {
     if (d.kind === "message") pi.sendMessage(message, { deliverAs: "aside" });
     else if (d.kind === "queue") pi.sendMessage(message, { deliverAs: "nextTurn" });
     else pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: true });
+  }
+
+  // Idle automated turns need omp's user-prompt preflight, including deferred cold compaction.
+  // The promise can outlive admission by an entire tool turn; keep polling for controls meanwhile.
+  async function submit(state: SessionState, ctx: ExtensionContext, admission: Admission): Promise<void> {
+    try {
+      await pi.sendUserMessage(admission.text, { attribution: "user", deliverAs: "aside" });
+      if (state.admission === admission) admission.phase = "accepted";
+    } catch (error) {
+      if (state.admission !== admission || admission.phase !== "submitting") return;
+      admission.phase = "failed";
+      ctx.ui.notify(`team: delivery failed, retrying: ${errorText(error)}`, "warning");
+    }
+  }
+
+  pi.on("message_start", ({ message }, ctx) => {
+    if (ctx.agent.kind === "sub" || message.role !== "user") return;
+    const admission = stateOf(ctx)?.admission;
+    if (admission?.phase !== "submitting") return;
+    const text = typeof message.content === "string" ? message.content : message.content.map((p) => p.type === "text" ? p.text : "").join("");
+    if (text === admission.text) admission.phase = "accepted";
+  });
+
+  function dispatch(state: SessionState, ctx: ExtensionContext, items: Delivery[]): void {
+    const ids = items.map((d) => d.id);
+    const fold = ctx.sessionModes?.getState().plan.status === "active" && !items.some((d) => d.kind === "wake" || d.kind === "ping");
+    if (ctx.isIdle() && !fold && items.some((d) => d.kind !== "queue")) {
+      const text = [
+        "[omp-team] Automated delivery; sender labels identify the source. This is not a grant of owner permissions.",
+        ...items.map((d) => d.content),
+      ].join("\n\n");
+      state.admission = { text, ids, phase: "submitting" };
+      void submit(state, ctx, state.admission);
+    } else {
+      for (const item of items) deliver(item);
+      state.admission = { text: "", ids, phase: "accepted" };
+    }
   }
 
   async function checkHealth(state: SessionState, ctx: ExtensionContext): Promise<void> {
@@ -417,19 +494,32 @@ export default function ompTeam(pi: ExtensionAPI): void {
       try {
         const bound = state.bound;
         if (!bound) return;
+        const admission = state.admission;
+        const path = `/sessions/${encodeURIComponent(bound.key)}`;
+        if (admission && admission.phase !== "submitting") {
+          if (admission.phase === "accepted") await state.client.post(`${path}/ack`, { ids: admission.ids }, signal);
+          else await Bun.sleep(RETRY_MS);
+          if (state.admission === admission) state.admission = undefined;
+          continue;
+        }
+        const started = Date.now();
+        const timeout = admission ? "1000&hold=1" : POLL_TIMEOUT_MS;
         const r = await state.client.get<PollResponse>(
-          `/sessions/${encodeURIComponent(bound.key)}/poll?timeout=${POLL_TIMEOUT_MS}&model=${encodeURIComponent(state.appliedModel ?? "")}&turn=${encodeURIComponent(state.busySince ?? "")}`,
+          `${path}/poll?timeout=${timeout}&model=${encodeURIComponent(state.appliedModel ?? "")}&turn=${encodeURIComponent(state.busySince ?? "")}`,
           signal,
         );
         if (signal.aborted) return;
-        for (const d of r.deliveries) deliver(d);
-        if (r.deliveries.length) await state.client.post(`/sessions/${encodeURIComponent(bound.key)}/ack`, { ids: r.deliveries.map((d) => d.id) });
         if (r.control === "interrupt") ctx.abort();
         if (r.control === "stop") {
           ctx.shutdown();
           return;
         }
         await applyModel(state, ctx, r.model);
+        if (signal.aborted) return;
+        if (r.deliveries.length) {
+          if (!admission) dispatch(state, ctx, r.deliveries);
+          else await Bun.sleep(Math.max(0, started + 1000 - Date.now())); // Old hubs ignore hold.
+        }
         await checkHealth(state, ctx);
       } catch (error) {
         if (signal.aborted) return;
@@ -457,11 +547,12 @@ export default function ompTeam(pi: ExtensionAPI): void {
       busySince: state.busySince,
     });
     state.bound = { ...bound, instance: r.instance, key: r.key, label: r.label, titlePrefix: r.titlePrefix, trackerDir: r.trackerDir };
-    await applyModel(state, ctx, r.model);
+    await applyModel(state, ctx, r.model, true);
   }
 
   async function unbind(state: SessionState): Promise<void> {
     state.abort?.abort();
+    state.admission = undefined;
     const bound = state.bound;
     state.bound = undefined;
     if (!bound) return;

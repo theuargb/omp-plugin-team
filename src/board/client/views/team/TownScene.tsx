@@ -20,8 +20,8 @@ const registry = createRegistry([common, office, people]);
 const FLY_MS = 3000;
 const ENVELOPE_MS = 6000;
 
-type Tone = "working" | "idle" | "inbox" | "off";
-const TONE_FILL: Record<Tone, string> = { working: "fill-primary", idle: "fill-ok", inbox: "fill-warn", off: "fill-muted-foreground" };
+type Tone = "asking" | "working" | "idle" | "inbox" | "off";
+const TONE_FILL: Record<Tone, string> = { asking: "fill-warn", working: "fill-primary", idle: "fill-ok", inbox: "fill-warn", off: "fill-muted-foreground" };
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 6;
@@ -177,12 +177,6 @@ export function TownScene({ data, onOpen, selected }: { data: BoardData; onOpen:
 
   const cardById = useMemo(() => new Map(data.cards.map((c) => [c.id, c])), [data.cards]);
   const liveRoles = new Set(data.who.sessions.map((s) => s.role));
-  const tone = (slot: CrewSlot): Tone => {
-    const s = live.get(slot.label);
-    if (!s) return "off";
-    if (s.busy) return "working";
-    return slotInfo(data, slot).pending > 0 ? "inbox" : "idle";
-  };
   /** A message's recipient as a crew label: who took it, the instance it names, else the role's first live instance or #1. */
   const recipient = (to: string, takenBy?: string): string | undefined => {
     if (takenBy) return takenBy;
@@ -229,10 +223,9 @@ export function TownScene({ data, onOpen, selected }: { data: BoardData; onOpen:
           const box = bounds(personId(slot.label));
           if (!box) return null;
           const x = (box.minX + box.maxX) / 2;
-          const s = live.get(slot.label);
-          const k = tone(slot);
-          const pending = slotInfo(data, slot).pending;
-          const state = k === "off" ? "off" : k === "working" ? `working ${s?.busySince ? elapsed(s.busySince, t) : ""}` : k === "inbox" ? `${pending} inbox` : "idle";
+          const { live: s, pending, ask } = slotInfo(data, slot);
+          const k: Tone = !s ? "off" : ask ? "asking" : s.busy ? "working" : pending ? "inbox" : "idle";
+          const state = k === "asking" ? "waiting for you" : k === "working" ? `working ${s?.busySince ? elapsed(s.busySince, t) : ""}` : k === "inbox" ? `${pending} inbox` : k;
           const mail = data.messages.some((m) => !m.takenBy && addressedTo(m, slot) && t - Date.parse(m.at) < FRESH_MS);
           return (
             <text key={slot.label} x={x} y={box.maxY + 11} fontSize={11} textAnchor="middle" className={TONE_FILL[k]}>

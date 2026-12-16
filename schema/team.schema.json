@@ -75,9 +75,9 @@
             "type": "boolean"
           },
           "model": {
-            "description": "Model every session of the role runs on (`provider/id` as `omp models` lists it).",
+            "description": "What every session of the role runs on: an omp model role (`@slow`, `@default`, a custom role), which brings that role's model, effort and retry fallbacks; or a fixed `provider/id` as `omp models` lists it.",
             "type": "string",
-            "pattern": "^[^\\s/]+\\/\\S+$"
+            "pattern": "^(@[\\w.-]+|[^\\s/@]+\\/\\S+)$"
           },
           "effort": {
             "description": "Thinking level every session of the role runs at.",

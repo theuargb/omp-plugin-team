@@ -19,6 +19,8 @@ import { type LockState, readLocks, specsFor } from "../locks/locks.ts";
 import { decide, isLockWrapped, lockCommand } from "../policy/policy.ts";
 import { Scheduler, type ScheduleView } from "../schedule/scheduler.ts";
 import type {
+  AskReply,
+  BoardAsk,
   Health,
   LaunchPlan,
   PolicyCheckRequest,
@@ -33,7 +35,7 @@ import type {
   SessionControl,
   WhoResponse,
 } from "../shared/protocol.ts";
-import { roleModelKey } from "../shared/protocol.ts";
+import { launchModelArgs, roleModelKey } from "../shared/protocol.ts";
 import { createFsTracker } from "../tracker/fs.ts";
 import { type Tracker, TrackerError } from "../tracker/types.ts";
 import { buildActivity, type ActivityItem } from "../shared/activity.ts";
@@ -51,11 +53,12 @@ import {
   resolvePrefix,
 } from "../workflow/engine.ts";
 import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
+import { PendingAsk, unavailable } from "./asks.ts";
 import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
 import { Inbox, type InboxItem } from "./inbox.ts";
 import { type Notice, type NoticeKind, Notifier } from "./notify.ts";
-import { leaseHeld, listModels, type ModelOption, ompPath, readUsage, tmuxPath, type UsageView } from "./omp.ts";
+import { leaseHeld, listModelRoles, type ModelRoleOption, ompPath, readUsage, tmuxPath, type UsageView } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
@@ -82,6 +85,7 @@ export interface BoardCard extends Card {
 
 /** What `GET /api/board` returns: everything the board's Cards and Team tabs show. */
 export interface BoardData {
+  asks: BoardAsk[];
   root: string;
   trackerDir: string;
   trackerError?: string;
@@ -200,7 +204,7 @@ export class Hub {
   /** State key of each card as the hub last wrote it; a different key seen by the router is an external change. */
   private lastWrite = new Map<string, string>();
   private lastLocks = "";
-  private modelCache?: { at: number; models: ModelOption[] };
+  private modelRoleCache?: { at: number; roles: ModelRoleOption[] };
   private usageCache?: { at: number; view: UsageView };
   private usageInflight?: Promise<UsageView>;
   private readonly isAlive: (pid: number) => boolean;
@@ -355,7 +359,7 @@ export class Hub {
     const minutes = config.notify.stuckMinutes;
     if (!minutes) return;
     for (const s of this.sessions.all()) {
-      if (!s.busy || s.stuckNotified || s.busySince === undefined || Date.now() - s.busySince < minutes * 60_000) continue;
+      if (!s.busy || s.ask || s.stuckNotified || s.busySince === undefined || Date.now() - s.busySince < minutes * 60_000) continue;
       s.stuckNotified = true;
       const since = new Date(s.busySince).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       this.notify("stuck", `${labelOf(config, s.role, s.instance)} busy for ${minutes} min`, `still working since ${since}; check its session`);
@@ -450,14 +454,14 @@ export class Hub {
     return this.roleModel(role);
   }
 
-  /** Chat models omp offers, cached 10 minutes. */
-  async models(refresh: boolean): Promise<ModelOption[]> {
-    if (!refresh && this.modelCache && Date.now() - this.modelCache.at < 10 * 60_000) return this.modelCache.models;
+  /** omp's chat model roles, cached 10 minutes. */
+  async modelRoles(refresh: boolean): Promise<ModelRoleOption[]> {
+    if (!refresh && this.modelRoleCache && Date.now() - this.modelRoleCache.at < 10 * 60_000) return this.modelRoleCache.roles;
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
-    const models = await listModels(omp, this.root);
-    this.modelCache = { at: Date.now(), models };
-    return models;
+    const roles = await listModelRoles(omp, this.root);
+    this.modelRoleCache = { at: Date.now(), roles };
+    return roles;
   }
 
   /** Every authenticated omp account with its usage limits (`omp usage`), cached for a minute. */
@@ -596,8 +600,32 @@ export class Hub {
     this.changed();
   }
 
+  waitAsk(key: string, id: string, html: string, signal: AbortSignal): Promise<AskReply> {
+    const session = this.sessions.get(key);
+    if (signal.aborted || session.stopAt !== undefined || session.ask || this.sessions.all().some((s) => s.ask?.id === id)) throw unavailable();
+    const ask = new PendingAsk(id, html, signal, () => {
+      if (session.ask !== ask) return;
+      session.ask = undefined;
+      this.changed();
+    });
+    session.ask = ask;
+    this.changed();
+    return ask.reply;
+  }
+
+  settleAsk(key: string, id: string, accepted: boolean): void {
+    const ask = this.sessions.get(key).ask;
+    if (ask?.id === id) ask.close(accepted);
+  }
+
+  answerAsk(id: string, decision: unknown): Promise<{ detail: string }> {
+    const session = this.sessions.all().find((s) => s.ask?.id === id);
+    if (!session?.ask || session.stopAt !== undefined) throw unavailable();
+    return session.ask.answer(decision);
+  }
+
   /** Long poll; `seenModel` (a roleModelKey) ends it early once the role's model setting differs. */
-  async poll(key: string, timeoutMs: number, signal?: AbortSignal, seenModel?: string): Promise<PollResponse> {
+  async poll(key: string, timeoutMs: number, signal?: AbortSignal, seenModel?: string, hold = false): Promise<PollResponse> {
     const session = this.sessions.get(key);
     session.polls++;
     const deadline = Date.now() + Math.max(0, Math.min(timeoutMs, 60_000));
@@ -610,8 +638,10 @@ export class Hub {
           session.control = undefined;
           return { ...answer([]), control };
         }
-        const items = this.inbox.take(session);
-        if (items.length) return answer(items.map((i) => ({ id: i.id, kind: i.kind, content: i.content })));
+        if (!hold) {
+          const items = this.inbox.take(session);
+          if (items.length) return answer(items.map((i) => ({ id: i.id, kind: i.kind, content: i.content })));
+        }
         if (seenModel !== undefined && seenModel !== roleModelKey(this.roleModel(session.role))) return answer([]);
         const left = deadline - Date.now();
         if (left <= 0 || signal?.aborted || !this.sessions.all().includes(session)) return answer([]);
@@ -869,6 +899,9 @@ export class Hub {
     });
     const routed = new Set(config.raw.nextOwner.flatMap((rule) => (Array.isArray(rule.status) ? rule.status : [rule.status])));
     return {
+      asks: this.sessions.all().flatMap(({ ask, role, instance }) => ask ? [{
+        id: ask.id, at: ask.at, role, instance, label: labelOf(config, role, instance), fields: ask.fields, hasMedia: ask.hasMedia,
+      }] : []).sort((a, b) => a.at.localeCompare(b.at)),
       root: this.root,
       trackerDir: config.trackerDir,
       trackerError: this.trackerError,
@@ -1051,7 +1084,8 @@ export class Hub {
     const where = exists ? ["new-window", "-d", "-t", `${s}:`] : ["new-session", "-d", "-s", s];
     const window = plan.instance === 1 ? role : `${role}-${plan.instance}`;
     const env = ["-e", `OMP_TEAM_ROLE=${role}`, "-e", `OMP_TEAM_INSTANCE=${plan.instance}`];
-    const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", plan.cwd, ...env, omp, "--session-id", plan.sessionId], { stderr: "pipe", stdout: "ignore" });
+    const args = [omp, "--session-id", plan.sessionId, ...launchModelArgs(this.roleModel(role).model)];
+    const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", plan.cwd, ...env, ...args], { stderr: "pipe", stdout: "ignore" });
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
     const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
     return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };

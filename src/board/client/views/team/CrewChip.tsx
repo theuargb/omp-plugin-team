@@ -3,7 +3,7 @@ import type { BoardData, CrewSlot } from "@/api.ts";
 import { StatusDot } from "@/shell/StatusDot.tsx";
 import { useNow } from "@/shell/Time.tsx";
 import { cn } from "@/lib/utils.ts";
-import { slotInfo } from "./RoleTile.tsx";
+import { slotInfo, slotStatus } from "./RoleTile.tsx";
 
 /** How long a just-sent message shows as an envelope on its recipient. */
 export const FRESH_MS = 90_000;
@@ -18,16 +18,15 @@ export function freshMail(data: BoardData, slot: CrewSlot, now: number): number 
   return data.messages.filter((m) => !m.takenBy && addressedTo(m, slot) && now - Date.parse(m.at) < FRESH_MS).length;
 }
 
-export function slotState(data: BoardData, slot: CrewSlot): "working" | "idle" | "offline" {
-  const live = data.who.sessions.find((s) => s.label === slot.label);
-  return !live ? "offline" : live.busy ? "working" : "idle";
+export function slotState(data: BoardData, slot: CrewSlot) {
+  return slotStatus(slotInfo(data, slot));
 }
 
 export function CrewChip({ data, slot, selected, onOpen }: { data: BoardData; slot: CrewSlot; selected?: boolean; onOpen: (label: string) => void }) {
   useNow();
   const info = slotInfo(data, slot);
   const mail = freshMail(data, slot, Date.now());
-  const state = slotState(data, slot);
+  const state = slotStatus(info);
   return (
     <button
       type="button"

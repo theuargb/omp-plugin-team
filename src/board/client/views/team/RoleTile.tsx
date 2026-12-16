@@ -19,6 +19,7 @@ import { freshMail } from "./CrewChip.tsx";
 
 export interface SlotInfo {
   live?: WhoEntry;
+  ask?: BoardData["asks"][number];
   pending: number;
   kept?: BoardData["roster"][number];
   role?: BoardData["roles"][number];
@@ -30,6 +31,7 @@ export function slotInfo(data: BoardData, slot: CrewSlot): SlotInfo {
   return {
     live,
     pending,
+    ask: data.asks.find((a) => a.label === slot.label),
     kept: data.roster.find((e) => e.role === slot.role && e.instance === slot.instance),
     role: data.roles.find((r) => r.name === slot.role),
   };
@@ -154,10 +156,11 @@ export function closeSlot(navigate: ReturnType<typeof useNavigate>, base: Base) 
 /** `8 roles · 6 live · 2 working · 3 pending · 1 locks held`, zero counts left out. */
 export function teamFacts(data: BoardData): string {
   const live = data.who.sessions.length;
-  const working = data.who.sessions.filter((s) => s.busy).length;
+  const asking = data.asks.length;
+  const working = data.who.sessions.filter((s) => s.busy && !data.asks.some((a) => a.label === s.label)).length;
   const pending = data.who.sessions.reduce((n, s) => n + s.pending, 0) + data.who.idleRoles.reduce((n, r) => n + r.pending, 0);
   const held = data.locks.filter((l) => l.holders.length > 0).length;
-  return [`${data.roles.length} roles`, live && `${live} live`, working && `${working} working`, pending && `${pending} pending`, held && `${held} locks held`]
+  return [`${data.roles.length} roles`, live && `${live} live`, asking && `${asking} waiting for you`, working && `${working} working`, pending && `${pending} pending`, held && `${held} locks held`]
     .filter(Boolean)
     .join(" · ");
 }
@@ -178,20 +181,22 @@ export function Elapsed({ since }: { since: string }) {
   );
 }
 
+export function slotStatus(info: SlotInfo): "offline" | "asking" | "working" | "idle" {
+  return !info.live ? "offline" : info.ask ? "asking" : info.live.busy ? "working" : "idle";
+}
+
 export function SlotStatus({ info }: { info: SlotInfo }) {
-  if (!info.live) return <StatusDot state="offline" />;
-  if (info.live.busy)
-    return (
-      <span className="inline-flex items-center gap-1.5">
-        <StatusDot state="working" />
-        {info.live.busySince && (
-          <span className="text-muted-foreground">
-            for <Elapsed since={info.live.busySince} />
-          </span>
-        )}
-      </span>
-    );
-  return <StatusDot state="idle" />;
+  const state = slotStatus(info);
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <StatusDot state={state} />
+      {state === "working" && info.live?.busySince && (
+        <span className="text-muted-foreground">
+          for <Elapsed since={info.live.busySince} />
+        </span>
+      )}
+    </span>
+  );
 }
 
 export const chip = "rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground";
@@ -201,7 +206,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
   const now = useNow();
   const info = slotInfo(data, slot);
   const go = (tab?: TeamSearch["tab"]) => openSlot(navigate, base, slot.role, slot.instance, tab);
-  const state = !info.live ? "offline" : info.live.busy ? "working" : "idle";
+  const state = slotStatus(info);
   const focus = slot.focus ? data.cards.find((c) => c.id === slot.focus) : undefined;
   const mail = freshMail(data, slot, now);
   const [stopOpen, setStopOpen] = useState(false);
@@ -285,7 +290,9 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
         </div>
       </div>
       <div className="min-w-0 truncate pl-[26px] text-xs text-muted-foreground">
-        {focus ? (
+        {info.ask ? (
+          <span className="text-warn">Waiting for you · {info.ask.fields[0].question}</span>
+        ) : focus ? (
           <>
             on <span className="font-mono">{focus.id}</span> · {focus.status}
             {info.live?.busySince && (

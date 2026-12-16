@@ -5,17 +5,19 @@ import { XIcon } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type BoardData, type CrewSlot, EFFORTS, type ModelOption, queryClient, type SendResponse } from "@/api.ts";
+import { api, type BoardData, type CrewSlot, EFFORTS, type ModelRoleOption, queryClient, type SendResponse } from "@/api.ts";
 import { PromptInput } from "@/components/ai/chat.tsx";
 import { Queue } from "@/components/ai/queue.tsx";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { act } from "@/notify.ts";
 import type { TeamSearch } from "@/search.ts";
+import { StatusDot } from "@/shell/StatusDot.tsx";
 import { Time } from "@/shell/Time.tsx";
-import { type Base, NewSessionButton, SessionControls, SlotStatus, StartButton, closeSlot, openSlot, slotInfo } from "./RoleTile.tsx";
+import { AskForm } from "./AskForm.tsx";
+import { type Base, NewSessionButton, SessionControls, SlotStatus, StartButton, closeSlot, openSlot, slotInfo, slotStatus } from "./RoleTile.tsx";
 
 type Tab = TeamSearch["tab"];
 
@@ -77,11 +79,13 @@ function KV({ k, children }: { k: string; children: React.ReactNode }) {
 }
 
 function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
-  const { live, kept } = slotInfo(data, slot);
+  const info = slotInfo(data, slot);
+  const { live, kept, ask } = info;
   return (
     <div className="flex flex-col gap-3 text-[13px]">
+      {ask && <AskForm key={ask.id} ask={ask} />}
       <dl className="divide-y">
-        <KV k="State">{live ? (live.busy ? "working" : "idle") : "not running"}</KV>
+        <KV k="State"><StatusDot state={slotStatus(info)} /></KV>
         {live && <KV k="PID"><span className="font-mono">{live.pid}</span></KV>}
         {live?.busySince && <KV k="Busy since"><Time at={live.busySince} /></KV>}
         {kept && (
@@ -101,7 +105,7 @@ function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   );
 }
 
-type ModelList = { models: ModelOption[] };
+type ModelRoleList = { roles: ModelRoleOption[] };
 
 function ModelSetting({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   const role = data.roles.find((r) => r.name === slot.role);
@@ -111,56 +115,45 @@ function ModelSetting({ data, slot }: { data: BoardData; slot: CrewSlot }) {
 
 function ModelForm({ data, slot, saved }: { data: BoardData; slot: CrewSlot; saved: { model: string; effort: string } }) {
   const { live } = slotInfo(data, slot);
-  const q = useQuery({ queryKey: ["models"], queryFn: () => api<ModelList>("GET", "models"), staleTime: Infinity });
+  const q = useQuery({ queryKey: ["model-roles"], queryFn: () => api<ModelRoleList>("GET", "model-roles"), staleTime: Infinity });
   const [model, setModel] = useState(saved.model);
   const [effort, setEffort] = useState(saved.effort);
   const [saving, setSaving] = useState(false);
-  const models = q.data?.models ?? [];
-  const chosen = models.find((m) => m.selector === model);
-  const efforts: readonly string[] = model ? (chosen?.efforts ?? EFFORTS) : EFFORTS;
-  const providers = [...new Set(models.map((m) => m.provider))];
-  const refresh = () => act(async () => void queryClient.setQueryData(["models"], await api<ModelList>("GET", "models?refresh=1")));
-  const pickModel = (next: string) => {
-    setModel(next);
-    const supported = next ? (models.find((m) => m.selector === next)?.efforts ?? EFFORTS) : EFFORTS;
-    if (effort && !(supported as readonly string[]).includes(effort)) setEffort("");
-  };
+  const roles = q.data?.roles ?? [];
+  const listed = !model || roles.some((r) => `@${r.role}` === model);
+  const refresh = () => act(async () => void queryClient.setQueryData(["model-roles"], await api<ModelRoleList>("GET", "model-roles?refresh=1")));
   const save = async () => {
     setSaving(true);
     await act(async () => {
       await api("POST", `roles/${encodeURIComponent(slot.role)}/model`, { model: model || null, effort: effort || null });
-      return `${slot.role}: ${model || "default model"}, effort ${effort || "default"}`;
+      return `${slot.role}: ${model || "session's own model"}, effort ${effort || (model.startsWith("@") ? "the omp role's" : "default")}`;
     });
     setSaving(false);
   };
   return (
     <div className="flex flex-col gap-2 border-t pt-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-medium text-muted-foreground">Model & effort</h3>
+        <h3 className="text-xs font-medium text-muted-foreground">omp model role & effort</h3>
         <Button size="xs" variant="ghost" onClick={() => void refresh()}>
-          Refresh models
+          Refresh roles
         </Button>
       </div>
       {q.error && <p className="text-xs text-fail">{q.error.message}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <NativeSelect size="sm" aria-label="Model" value={model} onChange={(e) => pickModel(e.currentTarget.value)} disabled={q.isLoading}>
-          <NativeSelectOption value="">default (session keeps its own)</NativeSelectOption>
-          {model && !chosen && !q.isLoading && <NativeSelectOption value={model}>{model} (not in omp models)</NativeSelectOption>}
-          {providers.map((p) => (
-            <NativeSelectOptGroup key={p} label={p}>
-              {models
-                .filter((m) => m.provider === p)
-                .map((m) => (
-                  <NativeSelectOption key={m.selector} value={m.selector}>
-                    {m.name}
-                  </NativeSelectOption>
-                ))}
-            </NativeSelectOptGroup>
+        <NativeSelect size="sm" aria-label="omp model role" value={model} onChange={(e) => setModel(e.currentTarget.value)} disabled={q.isLoading}>
+          <NativeSelectOption value="">none (session keeps its own)</NativeSelectOption>
+          {!listed && !q.isLoading && (
+            <NativeSelectOption value={model}>{model.startsWith("@") ? `${model} (not an omp role)` : `${model} (fixed model, no role fallbacks)`}</NativeSelectOption>
+          )}
+          {roles.map((r) => (
+            <NativeSelectOption key={r.role} value={`@${r.role}`}>
+              @{r.role} → {r.assigned ?? "auto"}
+            </NativeSelectOption>
           ))}
         </NativeSelect>
         <NativeSelect size="sm" aria-label="Effort" value={effort} onChange={(e) => setEffort(e.currentTarget.value)}>
-          <NativeSelectOption value="">default</NativeSelectOption>
-          {efforts.map((e) => (
+          <NativeSelectOption value="">{model.startsWith("@") ? "role's own" : "default"}</NativeSelectOption>
+          {EFFORTS.map((e) => (
             <NativeSelectOption key={e} value={e}>
               {e}
             </NativeSelectOption>
@@ -176,7 +169,8 @@ function ModelForm({ data, slot, saved }: { data: BoardData; slot: CrewSlot; sav
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        Applies to every {slot.role} instance: running sessions switch now, launches start on it.
+        Applies to every {slot.role} instance: running sessions switch now, launches start on it. omp resolves the role’s model, effort and
+        retry fallbacks (omp’s /model roles).
       </p>
     </div>
   );

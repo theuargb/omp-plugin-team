@@ -39,7 +39,7 @@ flowchart LR
 
 ## Install
 
-Needs [bun](https://bun.sh) in PATH (the hub runs under bun) and omp ≥ 19.5.
+Needs [Bun](https://bun.sh) ≥ 1.4.4 in PATH (the hub runs under Bun) and omp ≥ 19.5.1.
 
 ```sh
 git clone <this repo> ~/src/omp-team && cd ~/src/omp-team && bun install
@@ -94,6 +94,18 @@ per slot while it starts (up to 2 min). `"queue"` deliveries (verify-on-next-run
 the item in the inbox and notifies you; the Team page marks such roles "on wake", and their contract says "starts on
 wake". So a team can schedule only the first role of a flow and let the workflow bring the others up.
 
+**Context limits.** When an idle role receives work, omp checks its own compaction settings before the turn.
+The idle threshold and the regular token limit are separate. A pending `Shake · 64k` shows the method and target,
+not the trigger threshold. Work arriving together starts one automated turn, attributed as a user turn for the
+transcript and provider billing. Sender labels still identify the source; this grants no owner permissions.
+Queue-only updates wait for the next turn. Incoming team messages don't dismiss an open question.
+
+**Answer a role's question.** Open the **Waiting on you** bell on any page, or select a waiting role in Team or
+Town and open **Session**. Submit there or in omp; the first answer resumes the same tool call. Use the terminal
+for pictures. Closing the pane leaves the question open. **Cancel ask** ends the current turn. The normal omp
+timeout still applies. The board shows only live questions from bound interactive sessions, not subagents.
+A role waiting for you stays busy but doesn't generate a stuck notice while the question is open.
+
 **Notifications** (`notify`) reach you on the desktop (`notify-send`) and/or through your own command when an agent
 comments on a card with `owner` in `to`, when a scheduled run is skipped or its session closes mid-run, when a start on wake fails, and (with `stuckMinutes`) when a
 session stays busy too long. The board's activity rail lists the recent ones.
@@ -109,7 +121,7 @@ pings), light/dark themes, and URLs for every page, selection and open log. Page
 - **Team**: the statuses and allowed moves as a graph with the crew on it: each agent on the status of its card,
   per-status "waits on" counts, recent moves animated, a lobby for agents with no card. Below it, tabs: **Messages**
   (each message and wake-up with sender, recipient and the session that took it), **Crew** (one tile per role instance:
-  working/idle/not running, inbox, last action, Start/Resume/New, which open `omp` bound to the role in tmux session
+  working/waiting for you/idle/not running, inbox, last action, Start/Resume/New, which open `omp` bound to the role in tmux session
   `board.tmuxSession`, default `team`; message a role; its inbox and contract) and **Locks** (resource locks).
 - **Town**: the crew as an isometric office: a room per active board column, a desk per waiting card, home desks,
   a lounge for idle agents and beds for stopped ones; envelopes fly to recipients. Click a character for its pane.
@@ -153,7 +165,7 @@ from `src/config/schema.ts`; after changing that, run `bun run schema` (a test f
 |---|---|
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
 | `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
-| `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort?, whenStopped? }`; `owner` is reserved for the human. `model` (`provider/id` as `omp models` lists it) and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them). `whenStopped` (`"start"` \| `"queue"`, default `"queue"`): `"start"` opens a session when a wake, message or ping arrives with none live to take it |
+| `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort?, whenStopped? }`; `owner` is reserved for the human. `model` and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them). `model` is an omp model role (`@slow`, `@default`, a custom role; sessions launch with `--model @slow`), so omp resolves its model, its effort (unless `effort` is set) and its retry fallback chain; a fixed `provider/id` as `omp models` lists it also works, without role fallbacks. `whenStopped` (`"start"` \| `"queue"`, default `"queue"`): `"start"` opens a session when a wake, message or ping arrives with none live to take it |
 | `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
 | `prefixes` | card id prefix → filing role |
 | `statuses` | ordered `{ id, description }` |

@@ -1,7 +1,7 @@
 // One status glyph + short word for every state the console shows (services, sessions, schedules, ops).
 import { cn } from "@/lib/utils";
 
-export type DotState = "running" | "starting" | "stopping" | "stopped" | "failed" | "working" | "idle" | "offline" | "queued" | "done";
+export type DotState = "running" | "starting" | "stopping" | "stopped" | "failed" | "asking" | "working" | "idle" | "offline" | "queued" | "done";
 
 const STYLE: Record<DotState, [glyph: string, cls: string, word?: string]> = {
   running: ["●", "text-ok"],
@@ -9,6 +9,7 @@ const STYLE: Record<DotState, [glyph: string, cls: string, word?: string]> = {
   stopping: ["◐", "text-warn"],
   stopped: ["○", "text-idle"],
   failed: ["✕", "text-fail"],
+  asking: ["?", "text-warn", "waiting for you"],
   working: ["●", "text-primary animate-pulse"],
   idle: ["●", "text-ok"],
   offline: ["○", "text-idle", "not running"],

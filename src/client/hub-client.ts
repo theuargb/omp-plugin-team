@@ -24,6 +24,7 @@ const HUB_MAIN = fileURLToPath(new URL("../hub/main.ts", import.meta.url));
 const START_TIMEOUT_MS = 5_000;
 
 export class HubClient {
+  static readonly RETRY_MS = 2_000;
   readonly socket: string;
 
   constructor(readonly root: string) {

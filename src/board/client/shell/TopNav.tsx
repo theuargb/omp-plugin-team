@@ -3,7 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { BellIcon, MonitorIcon, MoonIcon, PanelRightIcon, SearchIcon, SunIcon } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
+import { openSlot } from "@/views/team/RoleTile.tsx";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -82,29 +83,48 @@ function Pages() {
 function OwnerPings() {
   const data = useBoard();
   const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
   const pings = data.cards.filter((c) => c.ownerPing);
+  const count = pings.length + data.asks.length;
   return (
-    <Popover>
-      <PopoverTrigger render={<Button size="icon-sm" variant="ghost" aria-label="Cards waiting on you" className="relative" />}>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger render={<Button size="icon-sm" variant="ghost" aria-label="Waiting on you" className="relative" />}>
         <BellIcon />
-        {pings.length > 0 && <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warn" />}
+        {count > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-warn px-1 text-[10px] leading-4 font-semibold text-background">{count}</span>}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-96 gap-0 p-1">
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Waiting on you</div>
-        {pings.length ? (
-          pings.map((c) => (
+        {data.asks.map((ask) => (
+          <button
+            key={ask.id}
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent"
+            onClick={() => {
+              setOpen(false);
+              openSlot(navigate, "/team", ask.role, ask.instance, "session");
+            }}
+          >
+            <span className="font-mono text-xs text-warn">{ask.label}</span>
+            <span className="min-w-0 flex-1 truncate">{ask.fields[0].question}</span>
+            <Time at={ask.at} className="text-xs text-muted-foreground" />
+          </button>
+        ))}
+        {pings.map((c) => (
             <button
               key={c.id}
               type="button"
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent"
-              onClick={() => void navigate({ to: "/cards/$cardId", params: { cardId: c.id } })}
+              onClick={() => {
+                setOpen(false);
+                void navigate({ to: "/cards/$cardId", params: { cardId: c.id } });
+              }}
             >
               <span className="font-mono text-xs text-muted-foreground">{c.id}</span>
               <span className="min-w-0 flex-1 truncate">{String(c.title ?? "")}</span>
               {c.at && <Time at={String(c.at)} className="text-xs text-muted-foreground" />}
             </button>
-          ))
-        ) : (
+          ))}
+        {count === 0 && (
           <div className="px-2 py-3 text-[13px] text-muted-foreground">Nothing waits on you.</div>
         )}
       </PopoverContent>

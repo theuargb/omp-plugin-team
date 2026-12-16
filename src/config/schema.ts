@@ -99,9 +99,11 @@ export const configSchema = z
             worktree: z.boolean().optional().describe("Each instance works in its own persistent git worktree (`worktrees`)."),
             model: z
               .string()
-              .regex(/^[^\s/]+\/\S+$/, "model: <provider>/<id> as listed by omp models")
+              .regex(/^(@[\w.-]+|[^\s/@]+\/\S+)$/, "model: an omp model role (@slow) or <provider>/<id> as listed by omp models")
               .optional()
-              .describe("Model every session of the role runs on (`provider/id` as `omp models` lists it)."),
+              .describe(
+                "What every session of the role runs on: an omp model role (`@slow`, `@default`, a custom role), which brings that role's model, effort and retry fallbacks; or a fixed `provider/id` as `omp models` lists it.",
+              ),
             effort: z.enum(EFFORTS).optional().describe("Thinking level every session of the role runs at."),
             whenStopped: z
               .enum(["start", "queue"])

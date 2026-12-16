@@ -11,8 +11,8 @@ const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 const U = "0193a000-0000-7000-8000-000000000001";
 const FAKE_OMP = `#!/usr/bin/env bash
 root="$(dirname "$0")"
-if [ "$1" = models ]; then
-  echo '{"models":[{"provider":"p","kind":"chat","id":"m1","selector":"p/m1","name":"M1","reasoning":true,"thinking":["low","high"]},{"provider":"p","kind":"image","id":"i","selector":"p/i","name":"I","reasoning":false,"thinking":null}]}'
+if [ "$1" = config ] && [ "$3" = modelRoles ]; then
+  echo '{"key":"modelRoles","value":{"slow":"p/m1:high","image":"p/i","review":"p/m2"}}'
   exit 0
 fi
 if [ "$1" = session ] && [ "$2" = lease ]; then
@@ -74,6 +74,7 @@ beforeAll(async () => {
     file,
     readFileSync(file, "utf8")
       .replace('"notify": { "desktop": false }', `"notify": ${notify}`)
+      .replace('"tag": "QA",', '"tag": "QA", "model": "@slow",')
       .replace(
         '"schedules": {',
         '"schedules": { "nightly": { "role": "qa", "cron": "0 1 * * *", "prompt": "go" }, "nightly-skip": { "role": "deploy", "cron": "0 2 * * *", "prompt": "go", "whenStopped": "skip" },',
@@ -129,7 +130,7 @@ describe("role sessions, schedules, notifications", () => {
     const tmux = readFileSync(join(root, "tmux.txt"), "utf8");
     expect(tmux).toContain("new-session");
     expect(tmux).toContain("OMP_TEAM_ROLE=qa");
-    expect(tmux).toContain(`--session-id ${U}`);
+    expect(tmux).toContain(`--session-id ${U} --model @slow`);
 
     const qa = await client.post<RegisterResponse>("/sessions/register", { sessionId: U, pid: process.pid, role: "qa" });
     const polled = await client.get<PollResponse>(`/sessions/${qa.key}/poll?timeout=2000`);
@@ -183,8 +184,12 @@ describe("role sessions, schedules, notifications", () => {
     const changed = readFileSync(file, "utf8").split("\n").filter((l, i) => l !== original.split("\n")[i]);
     expect(changed).toEqual([expect.stringMatching(/^ {4}"insights": \{ .*"description": "[^"]*", "model": "p\/m1", "effort": "high" \},$/)]);
 
-    const models = await board("GET", "models");
-    expect(models.json.models).toEqual([{ selector: "p/m1", name: "M1", provider: "p", efforts: ["off", "low", "high"] }]);
+    // omp's chat roles: built-ins in omp's order, then custom ones; model-kind roles (image) are not offered.
+    const roles = (await board("GET", "model-roles")).json.roles as { role: string; assigned?: string }[];
+    expect(roles.slice(0, 3)).toEqual([{ role: "default" }, { role: "smol" }, { role: "slow", assigned: "p/m1:high" }]);
+    expect(roles.at(-1)).toEqual({ role: "review", assigned: "p/m2" });
+    expect(roles.some((r) => r.role === "image")).toBe(false);
+    expect((await board("POST", "roles/insights/model", { model: "@slow", effort: null })).json).toMatchObject({ model: "@slow", effort: null });
     expect((await board("POST", "roles/insights/model", { model: "bad" })).status).toBe(400);
     expect((await board("POST", "roles/insights/model", { model: null, effort: null })).status).toBe(200);
     expect(readFileSync(file, "utf8")).toBe(original);
