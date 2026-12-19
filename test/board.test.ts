@@ -2,16 +2,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hubFiles } from "../src/shared/paths.ts";
-import { card, fixtureRoot } from "./helpers.ts";
+import { card, fixtureRoot, spawnHub } from "./helpers.ts";
 
-const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 let root: string;
 let base: string;
+let project: string;
 let proc: ReturnType<typeof Bun.spawn>;
 
 async function api(method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
-  const res = await fetch(`${base}api/${path}`, {
+  const res = await fetch(`${base}api/p/${project}/${path}`, {
     method,
     headers: { origin: base.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -39,10 +38,7 @@ beforeAll(async () => {
     { uuid: "u2", name: "newer", timestamp: 2000, testResults: { a: { status: "passed" }, b: { status: "failed", fullName: "checkout pays" } } },
   ];
   writeFileSync(join(root, "reports", "e2e", "history.jsonl"), runs.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  proc = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "inherit" });
-  const urlFile = hubFiles(join(root, ".team")).board;
-  await until(async () => (existsSync(urlFile) ? true : undefined));
-  base = readFileSync(urlFile, "utf8").trim();
+  ({ proc, board: base, project } = await spawnHub(root));
 });
 
 afterAll(() => {
@@ -117,10 +113,10 @@ describe("board API", () => {
     utimesSync(join(dir, "reviews", "old.md"), new Date("2026-12-01"), new Date("2026-12-01"));
     const files = (await api("GET", "reports/reviews")).json.files as { path: string }[];
     expect(files.map((f) => f.path)).toEqual(["new.md", "reviews/old.md"]);
-    const file = await fetch(`${base}api/reports/reviews/file?path=${encodeURIComponent("reviews/old.md")}`);
+    const file = await fetch(`${base}api/p/${project}/reports/reviews/file?path=${encodeURIComponent("reviews/old.md")}`);
     expect(await file.text()).toBe("# old\n");
-    expect((await fetch(`${base}api/reports/reviews/file?path=state.json`)).status).toBe(404);
-    expect((await fetch(`${base}api/reports/reviews/file?path=${encodeURIComponent("../cards/x.md")}`)).status).toBe(400);
+    expect((await fetch(`${base}api/p/${project}/reports/reviews/file?path=state.json`)).status).toBe(404);
+    expect((await fetch(`${base}api/p/${project}/reports/reviews/file?path=${encodeURIComponent("../cards/x.md")}`)).status).toBe(400);
   });
 
   test("starting a session for an unknown role is refused", async () => {

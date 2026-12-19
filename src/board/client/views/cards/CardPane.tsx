@@ -2,7 +2,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { BracesIcon, EyeIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
-import { api, type BoardCard, type BoardData, type CardEvent } from "@/api.ts";
+import { projectApi, type BoardCard, type BoardData, type CardEvent } from "@/api.ts";
+import { useProject } from "@/project.ts";
 import { ChatThread, PromptInput } from "@/components/ai/chat.tsx";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,7 @@ const SHOWN = ["title", "severity", "assignee", "flow"];
 const fieldsOf = (c: BoardCard) => Object.fromEntries(Object.entries(c).filter(([k]) => !RESERVED.includes(k)));
 
 export function CardPane({ data, card, onClose }: { data: BoardData; card: BoardCard; onClose: () => void }) {
+  const project = useProject();
   /** Raw field editing: the card as it was when editing started (its `at` guards the save) and the edited JSON. */
   const [raw, setRaw] = useState<{ base: BoardCard; text: string } | null>(null);
 
@@ -52,7 +54,7 @@ export function CardPane({ data, card, onClose }: { data: BoardData; card: Board
       }
       for (const k of Object.keys(before)) if (!(k in edited)) unset.push(k);
       if (!Object.keys(set).length && !unset.length) return "nothing changed";
-      await api("POST", "cards/update", { id: edit.base.id, set, unset, expectAt: edit.base.at });
+      await projectApi(project, "POST", "cards/update", { id: edit.base.id, set, unset, expectAt: edit.base.at });
       setRaw(null);
       return `saved ${edit.base.id}`;
     });
@@ -93,6 +95,7 @@ export function CardPane({ data, card, onClose }: { data: BoardData; card: Board
 }
 
 function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
+  const project = useProject();
   const comments = commentsOf(c);
   const lastAgent = [...comments].reverse().find((x) => x.by !== "owner")?.by;
   const shapes = useStatusShapes(data);
@@ -105,8 +108,8 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
     return preset ? [preset] : [];
   });
   const history = useQuery({
-    queryKey: ["history", c.id],
-    queryFn: async () => (await api<{ events: CardEvent[] }>("GET", `cards/${encodeURIComponent(c.id)}/history`)).events,
+    queryKey: ["history", project, c.id],
+    queryFn: async () => (await projectApi<{ events: CardEvent[] }>(project, "GET", `cards/${encodeURIComponent(c.id)}/history`)).events,
   });
   const moveCard = useMoveCard();
   const fields = Object.entries(c).filter(([k]) => !RESERVED.includes(k) && !SHOWN.includes(k));
@@ -122,8 +125,7 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
   };
   const assign = (assignTo: string) =>
     act(async () => {
-      await api(
-        "POST",
+      await projectApi(project, "POST",
         "cards/update",
         assignTo ? { id: c.id, set: { assignee: assignTo }, expectAt: c.at } : { id: c.id, unset: ["assignee"], expectAt: c.at },
       );
@@ -133,7 +135,7 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
     act(async () => {
       const body = text.trim();
       if (!body) throw new Error("comment is empty");
-      await api("POST", "cards/comment", { id: c.id, text: body, to });
+      await projectApi(project, "POST", "cards/comment", { id: c.id, text: body, to });
       setText("");
       return `commented on ${c.id}`;
     });

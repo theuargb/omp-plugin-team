@@ -46,8 +46,7 @@ export function parseConfig(text: string, source = "team.jsonc"): CompiledConfig
   return compile(result.data, source);
 }
 
-export function loadConfig(root: string): CompiledConfig {
-  const file = configPath(root);
+export function loadConfig(root: string, file = configPath(root)): CompiledConfig {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -294,7 +293,6 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     prefixesOfRole,
     assigners: new Set(raw.assigners ?? []),
     columns,
-    boardPort: raw.board?.port ?? 7420,
     tmuxSession: raw.board?.tmuxSession ?? "team",
     resources,
     policy,

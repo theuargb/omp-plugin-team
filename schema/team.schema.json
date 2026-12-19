@@ -905,12 +905,6 @@
       "description": "The owner's board.",
       "type": "object",
       "properties": {
-        "port": {
-          "description": "127.0.0.1 port of the board; 0 = any free port. Default 7420 (falls back to any free port).",
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 65535
-        },
         "tmuxSession": {
           "description": "tmux session the board's Start buttons open role sessions in. Default \"team\".",
           "type": "string",

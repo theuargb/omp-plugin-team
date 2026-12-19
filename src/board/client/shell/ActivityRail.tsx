@@ -1,14 +1,15 @@
 // Right rail: everything that happened, newest first, grouped by day (card events, env results, schedule runs, owner notices).
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useQueries } from "@tanstack/react-query";
 import { BellIcon, ClockIcon, ServerIcon, SquareKanbanIcon, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
-import { type ActivityItem, api } from "../api.ts";
+import { type ActivityItem, type ProjectView, projectApi } from "../api.ts";
+import { ALL, ProjectDot, useScopeBoards, useSelection, useSwitchProject } from "../project.ts";
 import { Time } from "./Time.tsx";
 
 type Kind = ActivityItem["kind"];
+type Row = ActivityItem & { project: ProjectView };
 
 const KINDS: Kind[] = ["card", "env", "schedule", "notice"];
 const KINDS_KEY = "omp-team.activity.kinds";
@@ -36,24 +37,34 @@ function dayLabel(iso: string): string {
 }
 
 export function ActivityRail() {
-  const navigate = useNavigate();
+  const switchProject = useSwitchProject();
+  const all = useSelection() === ALL;
   const [kinds, setKinds] = useState(storedKinds);
-  const feed = useQuery({ queryKey: ["activity"], queryFn: async () => (await api<{ items: ActivityItem[] }>("GET", "activity?limit=200")).items });
-  const items = (feed.data ?? []).filter((i) => kinds.includes(i.kind));
+  const projects = useScopeBoards().map((b) => b.project);
+  const feeds = useQueries({
+    queries: projects.map((p) => ({
+      queryKey: ["activity", p.id],
+      queryFn: async () => (await projectApi<{ items: ActivityItem[] }>(p.id, "GET", "activity?limit=200")).items,
+    })),
+  });
+  const items: Row[] = feeds
+    .flatMap((f, n) => (f.data ?? []).map((item) => ({ ...item, project: projects[n]! })))
+    .filter((i) => kinds.includes(i.kind))
+    .sort((a, b) => b.at.localeCompare(a.at));
   const toggle = (k: Kind) => {
     const next = kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k];
     setKinds(next);
     localStorage.setItem(KINDS_KEY, JSON.stringify(next));
   };
-  const open = (i: ActivityItem) => {
+  const open = (i: Row) => {
     if (!i.ref) return;
-    if (i.kind === "card") void navigate({ to: "/cards/$cardId", params: { cardId: i.ref } });
-    else if (i.kind === "env") void navigate({ to: "/envs/$copy", params: { copy: i.ref } });
-    else if (i.kind === "schedule") void navigate({ to: "/schedules/$id", params: { id: i.ref } });
+    if (i.kind === "card") switchProject(i.project.id, "/cards/$cardId", { cardId: i.ref });
+    else if (i.kind === "env") switchProject(i.project.id, "/envs/$copy", { copy: i.ref });
+    else if (i.kind === "schedule") switchProject(i.project.id, "/schedules/$id", { id: i.ref });
   };
 
   // Items arrive newest first; start a new group whenever the day changes.
-  const days: { label: string; items: ActivityItem[] }[] = [];
+  const days: { label: string; items: Row[] }[] = [];
   for (const i of items) {
     const last = days.at(-1);
     if (last && dayKey(last.items[0]!.at) === dayKey(i.at)) last.items.push(i);
@@ -100,13 +111,14 @@ export function ActivityRail() {
                   const Icon = ICON[i.kind];
                   const clickable = !!i.ref && i.kind !== "notice";
                   return (
-                    <li key={`${i.at}-${n}`}>
+                    <li key={`${i.project.id}-${i.at}-${n}`}>
                       <button
                         type="button"
                         disabled={!clickable}
                         className="flex w-full items-start gap-2 px-3 py-1.5 text-left text-xs enabled:hover:bg-muted/50"
                         onClick={() => open(i)}
                       >
+                        {all && <ProjectDot project={i.project} className="mt-1.5" />}
                         <Icon className={cn("mt-0.5 size-3.5 shrink-0", TONE[i.tone])} />
                         <span className="line-clamp-2 min-w-0 flex-1 break-words">
                           <span className="text-muted-foreground">{i.actor} </span>

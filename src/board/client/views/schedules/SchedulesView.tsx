@@ -4,6 +4,7 @@ import cronstrue from "cronstrue";
 import { XIcon } from "lucide-react";
 import { useBoard, type ScheduleView } from "@/api";
 import { runSchedule } from "@/actions";
+import { useProject } from "@/project";
 import { useListNav } from "@/hotkeys";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -56,6 +57,7 @@ function Cron({ cron, className }: { cron: string; className?: string }) {
 }
 
 export function SchedulesView() {
+  const project = useProject();
   const data = useBoard();
   const { id: selected } = useParams({ strict: false }) as { id?: string };
   const navigate = useNavigate();
@@ -116,7 +118,7 @@ export function SchedulesView() {
           </span>
           <RowActions
             primary={
-              <Button size="xs" variant="ghost" onClick={() => void runSchedule(s.id)}>
+              <Button size="xs" variant="ghost" onClick={() => void runSchedule(project, s.id)}>
                 Run now
               </Button>
             }
@@ -138,7 +140,7 @@ export function SchedulesView() {
       <div className="flex items-center gap-2">
         <StatusDot state={dotState(sel)} label={null} />
         <h2 className="min-w-0 flex-1 truncate font-mono text-base font-semibold">{sel.id}</h2>
-        <Button size="sm" variant="outline" onClick={() => void runSchedule(sel.id)}>
+        <Button size="sm" variant="outline" onClick={() => void runSchedule(project, sel.id)}>
           Run now
         </Button>
         <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={() => openId("")}>

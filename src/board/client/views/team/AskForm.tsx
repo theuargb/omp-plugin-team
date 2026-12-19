@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { api, type AskDecision, type AskInput, type BoardAsk } from "@/api.ts";
+import { projectApi, type AskDecision, type AskInput, type BoardAsk } from "@/api.ts";
+import { useProject } from "@/project.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -72,12 +73,13 @@ function Control({ field, input, name, update }: { field: Field; input: AskInput
 }
 
 export function AskForm({ ask }: { ask: BoardAsk }) {
+  const project = useProject();
   const [inputs, setInputs] = useState(() => ask.fields.map(initial));
   const [sending, setSending] = useState(false);
   const send = async (decision: AskDecision) => {
     if (sending) return;
     setSending(true);
-    const delivered = await act(async () => (await api<{ detail: string }>("POST", `asks/${encodeURIComponent(ask.id)}/answer`, decision)).detail);
+    const delivered = await act(async () => (await projectApi<{ detail: string }>(project, "POST", `asks/${encodeURIComponent(ask.id)}/answer`, decision)).detail);
     if (!delivered) setSending(false);
   };
   return (

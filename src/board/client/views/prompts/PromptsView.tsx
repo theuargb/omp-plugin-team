@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { FileTextIcon } from "lucide-react";
-import { api, useBoard, type PromptFile } from "@/api";
+import { projectApi, useBoard, type PromptFile } from "@/api";
+import { useProject } from "@/project";
 import { act } from "@/notify";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,7 +25,8 @@ interface Editing {
 }
 
 export function PromptsView() {
-  const list = useQuery({ queryKey: ["prompts"], queryFn: async () => (await api<{ prompts: PromptFile[] }>("GET", "prompts")).prompts });
+  const project = useProject();
+  const list = useQuery({ queryKey: ["prompts", project], queryFn: async () => (await projectApi<{ prompts: PromptFile[] }>(project, "GET", "prompts")).prompts });
   const data = useBoard();
   const emoji = (role: string) => data.roles.find((r) => r.name === role)?.emoji;
   const { path } = useSearch({ from: "/prompts" });
@@ -58,7 +60,7 @@ export function PromptsView() {
     if (!open) return;
     const saving = open;
     void act(async () => {
-      const out = await api<{ prompt: PromptFile }>("POST", "prompts/save", { path: saving.path, text: saving.text, expectMtime: saving.mtime });
+      const out = await projectApi<{ prompt: PromptFile }>(project, "POST", "prompts/save", { path: saving.path, text: saving.text, expectMtime: saving.mtime });
       setOpen((cur) => (cur?.path === saving.path ? { ...cur, mtime: out.prompt.mtime, dirty: cur.text !== saving.text } : cur));
       return `saved ${saving.path}; roles get it on their next turn`;
     });
@@ -69,7 +71,7 @@ export function PromptsView() {
     const filePath = `.agents/prompts/${name.endsWith(".md") ? name : `${name}.md`}`;
     const text = `# ${name.replace(/\.md$/, "")}\n`;
     void act(async () => {
-      const out = await api<{ prompt: PromptFile }>("POST", "prompts/save", { path: filePath, text, expectMtime: null });
+      const out = await projectApi<{ prompt: PromptFile }>(project, "POST", "prompts/save", { path: filePath, text, expectMtime: null });
       setOpen({ path: out.prompt.path, mtime: out.prompt.mtime, text, dirty: false });
       setPath(out.prompt.path);
       return `created ${out.prompt.path}`;

@@ -3,7 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { MoreHorizontalIcon } from "lucide-react";
-import { api, useBoard, type RunCard } from "@/api";
+import { projectApi, useBoard, type RunCard } from "@/api";
+import { useProject } from "@/project";
 import { act } from "@/notify";
 import { TestResults } from "@/components/ai/test-results";
 import { Button } from "@/components/ui/button";
@@ -20,13 +21,14 @@ import { FilesReport } from "./FilesReport";
 const FAIL = new Set(["failed", "broken"]);
 
 export function ReportsView() {
+  const project = useProject();
   const data = useBoard();
   const params = useParams({ strict: false }) as { id?: string };
   const navigate = useNavigate();
   const report = data.reports.find((r) => r.id === params.id) ?? data.reports[0];
   const runs = useQuery({
-    queryKey: ["reports", report?.id],
-    queryFn: async () => (await api<{ runs: RunCard[] }>("GET", `reports/${encodeURIComponent(report!.id)}`)).runs,
+    queryKey: ["reports", project, report?.id],
+    queryFn: async () => (await projectApi<{ runs: RunCard[] }>(project, "GET", `reports/${encodeURIComponent(report!.id)}`)).runs,
     enabled: report?.kind === "allure-history",
   });
   const pick = (id: string) => id && void navigate({ to: "/reports/$id", params: { id }, search: (s) => s });
@@ -35,7 +37,7 @@ export function ReportsView() {
 
   const remove = (uuid: string) =>
     void act(async () => {
-      await api("POST", `reports/${encodeURIComponent(report.id)}/delete`, { uuid });
+      await projectApi(project, "POST", `reports/${encodeURIComponent(report.id)}/delete`, { uuid });
       return "run deleted";
     });
 

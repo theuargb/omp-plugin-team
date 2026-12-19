@@ -21,19 +21,26 @@ export interface NavItem {
   /** Count shown beside the label; `tone` colours it. */
   count?: number;
   tone?: "warn" | "fail";
+  /** Per-project page, unavailable in All projects. */
+  disabled?: boolean;
 }
 
-export function navGroups(data: BoardData): NavItem[][] {
-  const pings = data.cards.filter((c) => c.ownerPing).length;
-  const failed = data.environments.reduce((n, e) => n + e.services.filter((s) => s.phase === "failed").length, 0);
-  const running = data.schedules.filter((s) => s.current).length;
-  return [
+export const PROJECT_ONLY: NavPath[] = ["/board", "/envs", "/schedules", "/prompts", "/contracts", "/reports"];
+
+export function navGroups(boards: BoardData[], all: boolean): NavItem[][] {
+  const sum = (f: (d: BoardData) => number) => boards.reduce((n, d) => n + f(d), 0);
+  const pings = sum((d) => d.cards.filter((c) => c.ownerPing).length);
+  const failed = sum((d) => d.environments.reduce((n, e) => n + e.services.filter((s) => s.phase === "failed").length, 0));
+  const running = sum((d) => d.schedules.filter((s) => s.current).length);
+  const sessions = sum((d) => d.who.sessions.length);
+  const reports = boards.some((d) => d.reports.length > 0);
+  const groups: NavItem[][] = [
     [
       { to: "/cards", label: "Cards", icon: ListTodoIcon, count: pings, tone: "warn" },
       { to: "/board", label: "Board", icon: KanbanIcon },
     ],
     [
-      { to: "/team", label: "Team", icon: UsersIcon, count: data.who.sessions.length },
+      { to: "/team", label: "Team", icon: UsersIcon, count: sessions },
       { to: "/town", label: "Town", icon: Building2Icon },
     ],
     [
@@ -43,9 +50,10 @@ export function navGroups(data: BoardData): NavItem[][] {
     [
       { to: "/prompts", label: "Prompts", icon: FileTextIcon },
       { to: "/contracts", label: "Contracts", icon: ScrollTextIcon },
-      ...(data.reports.length ? [{ to: "/reports", label: "Reports", icon: FlaskConicalIcon } as const] : []),
+      ...(reports ? [{ to: "/reports", label: "Reports", icon: FlaskConicalIcon } as const] : []),
     ],
   ];
+  return groups.map((g) => g.map((item) => ({ ...item, disabled: all && PROJECT_ONLY.includes(item.to) })));
 }
 
-export const navItems = (data: BoardData): NavItem[] => navGroups(data).flat();
+export const navItems = (boards: BoardData[], all: boolean): NavItem[] => navGroups(boards, all).flat().filter((i) => !i.disabled);

@@ -1,24 +1,22 @@
 #!/usr/bin/env bun
-// The hub process: `bun src/hub/main.ts --root <team root>`. One per root (pid file lock); the omp extension and the
-// CLI start it on demand.
+// The machine hub: `bun src/hub/main.ts`. One per user (pid file lock in the team home); serves every project on one
+// unix socket and one board port. The omp extension and the CLI start it on demand.
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, watch, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import { hubFiles, socketPath, stateDir } from "../shared/paths.ts";
+import { CONFIG_FILE, homeFiles, socketPath, teamHome } from "../shared/paths.ts";
+import { isoNow } from "../shared/time.ts";
 import { type BoardBundle, buildBoard, bundleResponse, CLIENT_DIR } from "./board-bundle.ts";
-import { Hub } from "./hub.ts";
-import { guarded, handleBoard, handleSocket } from "./server.ts";
+import { Daemon } from "./daemon.ts";
+import { retireLegacyUnits } from "./legacy.ts";
+import { guarded, handleBoardRequest, handleDaemonSocket } from "./server.ts";
 
 const TICK_MS = 2_000;
+const DEFAULT_PORT = 7420;
 
-function argRoot(): string {
-  const i = process.argv.indexOf("--root");
-  const root = i >= 0 ? process.argv[i + 1] : undefined;
-  if (!root) {
-    console.error("usage: bun src/hub/main.ts --root <team root>");
-    process.exit(2);
-  }
-  return resolve(root);
+if (process.argv.length > 2) {
+  console.error("usage: bun src/hub/main.ts (no arguments; one hub serves every project)");
+  process.exit(2);
 }
 
 function alive(pid: number): boolean {
@@ -48,15 +46,24 @@ function lock(pidFile: string): boolean {
   return false;
 }
 
-const root = argRoot();
-const hub = new Hub(root, { version: pkg.version });
-const files = hubFiles(stateDir(root, hub.config?.stateDir));
-mkdirSync(stateDir(root, hub.config?.stateDir), { recursive: true });
-if (!lock(files.pid)) process.exit(0);
+/** `OMP_TEAM_BOARD_PORT` (0 = any free port), default 7420. */
+function boardPort(): number {
+  const raw = process.env.OMP_TEAM_BOARD_PORT;
+  if (raw === undefined || raw === "") return DEFAULT_PORT;
+  const port = Number(raw);
+  if (Number.isInteger(port) && port >= 0 && port <= 65535) return port;
+  console.error(`OMP_TEAM_BOARD_PORT=${raw} is not a port; using ${DEFAULT_PORT}`);
+  return DEFAULT_PORT;
+}
 
-const sock = socketPath(root);
+mkdirSync(teamHome(), { recursive: true });
+const files = homeFiles();
+if (!lock(files.pid)) process.exit(0);
+const daemon = new Daemon({ version: pkg.version, registry: files.projects });
+
+const sock = socketPath();
 if (existsSync(sock)) unlinkSync(sock);
-const handleSocketGuarded = guarded(hub, handleSocket);
+const handleSocketGuarded = guarded((req) => handleDaemonSocket(daemon, req));
 const socketServer = Bun.serve({
   unix: sock,
   fetch(req, server) {
@@ -67,10 +74,9 @@ const socketServer = Bun.serve({
   },
 });
 chmodSync(sock, 0o600);
-hub.socket = sock;
 
 // The board app is built on the first page request and kept in memory (OMP_TEAM_BOARD_DEV=1: unminified, rebuilt on
-// the next request after a client file changes; no HMR). It holds no data and goes through handleBoard's guards.
+// the next request after a client file changes; no HMR). It holds no data and goes through the board guards.
 const dev = process.env.OMP_TEAM_BOARD_DEV === "1";
 let bundle: Promise<BoardBundle> | undefined;
 const page = async (path: string) => {
@@ -83,37 +89,47 @@ const page = async (path: string) => {
   }
 };
 if (dev) watch(CLIENT_DIR, { recursive: true }, () => (bundle = undefined));
-const handleBoardGuarded = guarded(hub, (h, req) => handleBoard(h, req, page));
+const handleBoardGuarded = guarded((req) => handleBoardRequest(daemon, req, page));
+/** Requests that may stay open: the live feed, session starts (a worktree setup may run), env actions. */
+const UNTIMED = /^\/api\/(events|p\/[^/]+\/(sessions\/start|env\/action))$/;
 function serveBoard(port: number): Bun.Server<undefined> {
   return Bun.serve({
     hostname: "127.0.0.1",
     port,
     idleTimeout: 60,
     fetch(req, server) {
-      // The live feed stays open (it pings every 20 s); session starts may run a worktree setup; env actions may wait.
-      const path = new URL(req.url).pathname;
-      if (path === "/api/events" || path === "/api/sessions/start" || path === "/api/env/action") server.timeout(req, 0);
+      if (UNTIMED.test(new URL(req.url).pathname)) server.timeout(req, 0);
       return handleBoardGuarded(req);
     },
   });
 }
 let boardServer: Bun.Server<undefined>;
 try {
-  boardServer = serveBoard(hub.config?.boardPort ?? 7420);
+  boardServer = serveBoard(boardPort());
 } catch {
-  boardServer = serveBoard(0); // configured port taken: any free one; board.url says which
+  boardServer = serveBoard(0); // port taken: any free one; board.url says which
 }
-hub.boardUrl = `http://127.0.0.1:${boardServer.port}/`;
-writeFileSync(files.board, `${hub.boardUrl}\n`);
+const board = `http://127.0.0.1:${boardServer.port}/`;
+writeFileSync(files.board, `${board}\n`);
+daemon.setEndpoints(sock, board);
 
-console.log(`${new Date().toISOString()} omp-team hub ${pkg.version} root=${root} socket=${sock} board=${hub.boardUrl}`);
-if (hub.configError) console.error(`config: ${hub.configError}`);
+// Projects served by per-project hub units before the machine hub, then the registry.
+for (const root of retireLegacyUnits()) {
+  const config = join(root, CONFIG_FILE);
+  if (!existsSync(config)) {
+    console.error(isoNow(), `legacy unit root ${root} has no ${CONFIG_FILE}; not serving it`);
+    continue;
+  }
+  await daemon.open(root, config).catch((error: unknown) => console.error(isoNow(), `${root}: ${(error as Error).message}`));
+}
+await daemon.load();
+
+console.log(`${isoNow()} omp-team hub ${pkg.version} socket=${sock} board=${board} projects=${daemon.list().length}`);
 
 let stopping = false;
-const timer = setInterval(() => {
-  hub.tick().catch((error: unknown) => console.error(new Date().toISOString(), "tick failed:", error));
-}, TICK_MS);
-hub.tick().catch((error: unknown) => console.error(new Date().toISOString(), "tick failed:", error));
+const tick = () => void daemon.tick().catch((error: unknown) => console.error(isoNow(), "tick failed:", error));
+const timer = setInterval(tick, TICK_MS);
+tick();
 
 function stop() {
   if (stopping) return;

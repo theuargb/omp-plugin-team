@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../src/hub/errors.ts";
 import { Hub } from "../src/hub/hub.ts";
+import { UsageCache } from "../src/hub/omp.ts";
 import { fixtureRoot } from "./helpers.ts";
 
 const PID = 4242;
@@ -152,9 +153,9 @@ describe("start all / stop all", () => {
 
 describe("usage", () => {
   test("maps omp usage --json, caches it, and invalidates on refresh", async () => {
-    const { hub } = setup();
+    const usage = new UsageCache(fixtureRoot());
     const before = calls().split("omp usage --json").length;
-    const view = await hub.usage(false);
+    const view = await usage.get(false);
     expect(view.accounts).toEqual([
       {
         provider: "anthropic",
@@ -168,9 +169,9 @@ describe("usage", () => {
     ]);
     expect(view.withoutUsage).toEqual([{ provider: "openai", account: "oauth" }]);
     expect(view.exhaustedProviders).toEqual(["anthropic"]);
-    await hub.usage(false);
+    await usage.get(false);
     expect(calls().split("omp usage --json").length - before).toBe(1);
-    await hub.usage(true);
+    await usage.get(true);
     expect(calls()).toContain("omp usage invalidate");
     expect(calls().split("omp usage --json").length - before).toBe(2);
   });

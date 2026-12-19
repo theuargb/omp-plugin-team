@@ -2,7 +2,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { FormEvent } from "react";
 import { setNewCardOpen, useNewCardOpen } from "@/actions.ts";
-import { api, type BoardData, queryClient } from "@/api.ts";
+import { boardQuery, projectApi, type BoardData, queryClient } from "@/api.ts";
+import { useProject } from "@/project.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -12,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { act } from "@/notify.ts";
 
 export function NewCardDialog({ data }: { data: BoardData }) {
+  const project = useProject();
   const open = useNewCardOpen();
   const navigate = useNavigate();
   const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -19,7 +21,7 @@ export function NewCardDialog({ data }: { data: BoardData }) {
     const form = new FormData(e.currentTarget);
     const f = (name: string) => String(form.get(name) ?? "");
     void act(async () => {
-      const out = await api<{ card: { id: string } }>("POST", "cards/create", {
+      const out = await projectApi<{ card: { id: string } }>(project, "POST", "cards/create", {
         prefix: f("prefix"),
         title: f("title"),
         status: f("status"),
@@ -31,7 +33,7 @@ export function NewCardDialog({ data }: { data: BoardData }) {
       });
       setNewCardOpen(false);
       // The pane closes for a card the board does not have yet: load it first.
-      await queryClient.refetchQueries({ queryKey: ["board"] });
+      await queryClient.refetchQueries({ queryKey: boardQuery(project).queryKey });
       void navigate({ to: "/cards/$cardId", params: { cardId: out.card.id }, search: true });
       return `created ${out.card.id}`;
     });

@@ -1,8 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/load.ts";
 import type { CompiledConfig } from "../src/config/schema.ts";
+import { HubClient } from "../src/client/hub-client.ts";
+import { homeFiles } from "../src/shared/paths.ts";
+import type { Health } from "../src/shared/protocol.ts";
 
 export const STARTER = join(import.meta.dir, "fixtures", "starter.jsonc");
 export const presetFile = (preset: string) => join(import.meta.dir, "..", "presets", `${preset}.jsonc`);
@@ -11,12 +14,37 @@ export function starterConfig(): CompiledConfig {
   return parseConfig(readFileSync(STARTER, "utf8"), "starter.jsonc");
 }
 
-/** A team root with the starter config and the given cards (`status` = folder). */
-export function fixtureRoot(cards: Record<string, unknown>[] = []): string {
-  const root = mkdtempSync(join(tmpdir(), "omp-team-test-"));
+export const HUB_MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
+
+/**
+ * Spawns a machine hub in a fresh `OMP_TEAM_HOME` and opens `root` in it. `board`: the board's base URL; `project`:
+ * the root's project id (board API under `${board}api/p/${project}/`).
+ */
+export async function spawnHub(root: string, env: Record<string, string> = {}) {
+  freshHome();
+  const proc = Bun.spawn(["bun", HUB_MAIN], { stdout: "ignore", stderr: "inherit", env: { ...process.env, ...env } });
+  const urlFile = homeFiles().board;
+  // The hub is another process: wait for it to publish its board URL (written once the socket listens).
+  for (let i = 0; i < 100 && !existsSync(urlFile); i++) await Bun.sleep(100);
+  const client = new HubClient(root);
+  const health = await client.get<Health>("/health");
+  return { proc, client, board: readFileSync(urlFile, "utf8").trim(), project: new URL(health.board!).searchParams.get("project")! };
+}
+
+/** A fresh `OMP_TEAM_HOME` for this test file: its own hub socket, pid file and project registry. */
+export function freshHome(): string {
+  const home = mkdtempSync(join(tmpdir(), "omp-team-home-"));
+  process.env.OMP_TEAM_HOME = home;
+  return home;
+}
+
+/** A team root with the starter config and the given cards (`status` = folder); `name`: the root's directory name. */
+export function fixtureRoot(cards: Record<string, unknown>[] = [], name?: string): string {
+  const tmp = mkdtempSync(join(tmpdir(), "omp-team-test-"));
+  const root = name ? join(tmp, name) : tmp;
   mkdirSync(join(root, ".agents"), { recursive: true });
   // No desktop notifications from test hubs.
-  const config = readFileSync(STARTER, "utf8").replace('"port": 7420', '"port": 0').replace('"notify": { "desktop": true }', '"notify": { "desktop": false }');
+  const config = readFileSync(STARTER, "utf8").replace('"notify": { "desktop": true }', '"notify": { "desktop": false }');
   writeFileSync(join(root, ".agents", "team.jsonc"), config);
   for (const card of cards) {
     const { status, ...body } = card;

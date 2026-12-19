@@ -5,7 +5,6 @@ import { office } from "@isora/assets/office";
 import { people } from "@isora/assets/people";
 import { createRegistry, type Rotation, type Vec2 } from "@isora/core";
 import { HullOutline, IsoScene, type SceneOverlay, useActorCommands, useBehaviorPlayback } from "@isora/react";
-import { useNavigate } from "@tanstack/react-router";
 import { Maximize2Icon, RotateCcwIcon, RotateCwIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { BoardData, CrewSlot } from "@/api.ts";
@@ -144,8 +143,7 @@ function elapsed(since: string, now: number): string {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`;
 }
 
-export function TownScene({ data, onOpen, selected }: { data: BoardData; onOpen: (label: string) => void; selected?: string }) {
-  const navigate = useNavigate();
+export function TownScene({ data, onOpen, onOpenCard, selected }: { data: BoardData; onOpen: (label: string) => void; onOpenCard: (id: string) => void; selected?: string }) {
   const now = useNow();
   const [rotation, setRotation] = useState<Rotation>(storedRotation);
   const rotate = (r: Rotation) => {
@@ -281,7 +279,7 @@ export function TownScene({ data, onOpen, selected }: { data: BoardData; onOpen:
           if (label) return onOpen(label);
           const desk = town.deskOf.get(object.id);
           const card = desk && desks.get(desk.room)?.[desk.index];
-          if (card) void navigate({ to: "/cards/$cardId", params: { cardId: card } });
+          if (card) onOpenCard(card);
         }}
         renderOverlay={overlay}
       />

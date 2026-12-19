@@ -1,7 +1,12 @@
-// HTTP surface of the hub. The unix socket serves the agents (actor = the session key); the loopback TCP listener
-// serves the owner's board API (actor = owner), guarded against DNS rebinding and cross-site writes. Every other GET
-// is the board page: the React app in src/board/client/, built in memory by board-bundle.ts.
+// HTTP surface of the machine hub. The unix socket serves the agents and the CLI (actor = the session key; the project
+// is named by the x-omp-team-root header); the loopback TCP listener serves the owner's board API (actor = owner),
+// guarded against DNS rebinding and cross-site writes. Every other GET is the board page: the React app in
+// src/board/client/, built in memory by board-bundle.ts.
+import { join } from "node:path";
 import { ENV_ACTIONS, type EnvAction, type EnvRequest } from "../env/types.ts";
+import { CONFIG_FILE } from "../shared/paths.ts";
+import { CONFIG_HEADER, ROOT_HEADER } from "../shared/protocol.ts";
+import type { Daemon } from "./daemon.ts";
 import { HttpError } from "./errors.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
 
@@ -82,7 +87,18 @@ async function cardOp(hub: Hub, op: string, b: Record<string, unknown>, actor: {
   throw new HttpError(404, "team: not found");
 }
 
-/** Agent API over the unix socket. */
+/** The machine hub's socket: its own routes (`/hub/…`), else the project the root header names (opened on first use). */
+export async function handleDaemonSocket(daemon: Daemon, req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (req.method === "GET" && url.pathname === "/hub/health") return json(daemon.health());
+  if (req.method === "POST" && url.pathname === "/hub/forget") return json((daemon.forget(str((await body(req)).project, "project")), { ok: true }));
+  const root = req.headers.get(ROOT_HEADER);
+  if (!root) throw new HttpError(400, `team: ${ROOT_HEADER} header missing (a session started before the hub upgrade? restart it)`);
+  const project = await daemon.open(root, req.headers.get(CONFIG_HEADER) ?? join(root, CONFIG_FILE));
+  return handleSocket(project.hub, req);
+}
+
+/** One project's agent API over the unix socket. */
 export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
   const url = new URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -188,8 +204,8 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
 
 const SSE_PING_MS = 20_000;
 
-/** Server-sent "change" events whenever the hub's visible state changes; the page re-reads /api/board. */
-function changeStream(hub: Hub, signal: AbortSignal): Response {
+/** Server-sent "change" events whenever something the board shows changes (any project); the page re-reads its queries. */
+function changeStream(source: { onChange(fn: () => void): () => void }, signal: AbortSignal): Response {
   const encoder = new TextEncoder();
   let counter = 0;
   let cleanup = () => {};
@@ -197,7 +213,7 @@ function changeStream(hub: Hub, signal: AbortSignal): Response {
     start(controller) {
       const send = (text: string) => controller.enqueue(encoder.encode(text));
       send("retry: 2000\n\nevent: change\ndata: 0\n\n");
-      const unsubscribe = hub.onChange(() => send(`event: change\ndata: ${++counter}\n\n`));
+      const unsubscribe = source.onChange(() => send(`event: change\ndata: ${++counter}\n\n`));
       const ping = setInterval(() => {
         try {
           send(": ping\n\n");
@@ -227,8 +243,11 @@ function changeStream(hub: Hub, signal: AbortSignal): Response {
 
 const loopback = (host: string | null) => host !== null && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
 
-/** The owner's board API over loopback TCP; `page` answers the GETs outside /api (the client app). */
-export async function handleBoard(hub: Hub, req: Request, page: (pathname: string) => Promise<Response>): Promise<Response> {
+/**
+ * The owner's board over loopback TCP: machine routes (health, projects, live feed, usage), `/api/p/<project>/…` for a
+ * project's API; `page` answers the GETs outside /api (the client app).
+ */
+export async function handleBoardRequest(daemon: Daemon, req: Request, page: (pathname: string) => Promise<Response>): Promise<Response> {
   if (!loopback(req.headers.get("host"))) throw new HttpError(403, "loopback only");
   const url = new URL(req.url);
   const method = req.method;
@@ -241,69 +260,81 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
     if (method === "GET") return page(url.pathname);
     throw new HttpError(404, "not found");
   }
-  if (method === "GET" && parts[1] === "board") return json(await hub.board());
-  if (method === "POST" && parts.length === 4 && parts[1] === "asks" && parts[3] === "answer") {
-    return json(await hub.answerAsk(parts[2], await body(req)));
+  if (method === "GET" && parts.length === 2 && parts[1] === "health") return json(daemon.health());
+  if (method === "GET" && parts.length === 2 && parts[1] === "projects") return json({ projects: daemon.list() });
+  if (method === "GET" && parts.length === 2 && parts[1] === "events") return changeStream(daemon, req.signal);
+  if (method === "GET" && parts.length === 2 && parts[1] === "usage") return json(await daemon.usage.get(url.searchParams.get("refresh") === "1"));
+  if (parts[1] === "p" && parts[2]) {
+    const project = daemon.get(parts[2]);
+    if (!project) throw new HttpError(404, `team: unknown project ${parts[2]}`);
+    return handleProjectApi(project.hub, req, url, parts.slice(3));
   }
-  if (method === "GET" && parts[1] === "health") return json(hub.health());
-  if (method === "GET" && parts[1] === "activity") return json({ items: hub.activity(Number(url.searchParams.get("limit") ?? 200)) });
-  if (method === "GET" && parts[1] === "events") return changeStream(hub, req.signal);
-  if (method === "GET" && parts[1] === "cards" && parts[2] && parts[3] === "history") {
+  throw new HttpError(404, "not found");
+}
+
+/** One project's board API; `parts` is the path after `/api/p/<project>/`. */
+async function handleProjectApi(hub: Hub, req: Request, url: URL, parts: string[]): Promise<Response> {
+  const method = req.method;
+  if (method === "GET" && parts[0] === "board") return json(await hub.board());
+  if (method === "POST" && parts.length === 3 && parts[0] === "asks" && parts[2] === "answer") {
+    return json(await hub.answerAsk(parts[1], await body(req)));
+  }
+  if (method === "GET" && parts[0] === "activity") return json({ items: hub.activity(Number(url.searchParams.get("limit") ?? 200)) });
+  if (method === "GET" && parts[0] === "cards" && parts[1] && parts[2] === "history") {
     hub.requireConfig();
-    return json({ events: hub.events.history(parts[2]) });
+    return json({ events: hub.events.history(parts[1]) });
   }
-  if (method === "GET" && parts[1] === "prompts") return json({ prompts: hub.prompts() });
-  if (method === "GET" && parts[1] === "model-roles") return json({ roles: await hub.modelRoles(url.searchParams.get("refresh") === "1") });
-  if (method === "POST" && parts[1] === "roles" && parts[2] && parts[3] === "model") {
+  if (method === "GET" && parts[0] === "prompts") return json({ prompts: hub.prompts() });
+  if (method === "GET" && parts[0] === "model-roles") return json({ roles: await hub.modelRoles(url.searchParams.get("refresh") === "1") });
+  if (method === "POST" && parts[0] === "roles" && parts[1] && parts[2] === "model") {
     const b = await body(req);
     const field = (v: unknown) => {
       if (v === null || v === undefined || v === "") return null;
       if (typeof v !== "string") throw new HttpError(400, "team: model and effort are strings or null");
       return v;
     };
-    return json({ role: parts[2], ...hub.setRoleModel(parts[2], field(b.model), field(b.effort)) });
+    return json({ role: parts[1], ...hub.setRoleModel(parts[1], field(b.model), field(b.effort)) });
   }
-  if (method === "POST" && parts[1] === "prompts" && parts[2] === "save") {
+  if (method === "POST" && parts[0] === "prompts" && parts[1] === "save") {
     const b = await body(req);
     const expect = b.expectMtime;
     if (expect !== null && typeof expect !== "number") throw new HttpError(400, "team: expectMtime must be a number or null");
     return json({ prompt: hub.savePrompt(str(b.path, "path"), typeof b.text === "string" ? b.text : "", expect) });
   }
-  if (method === "GET" && parts[1] === "reports" && parts[2] && parts[3] === "file") return hub.reportFile(parts[2], str(url.searchParams.get("path"), "path"));
-  if (method === "GET" && parts[1] === "reports" && parts[2] && !parts[3]) return json(hub.reportContent(parts[2]));
-  if (method === "POST" && parts[1] === "reports" && parts[2] && parts[3] === "delete") {
-    hub.deleteReportRun(parts[2], str((await body(req)).uuid, "uuid"));
+  if (method === "GET" && parts[0] === "reports" && parts[1] && parts[2] === "file") return hub.reportFile(parts[1], str(url.searchParams.get("path"), "path"));
+  if (method === "GET" && parts[0] === "reports" && parts[1] && !parts[2]) return json(hub.reportContent(parts[1]));
+  if (method === "POST" && parts[0] === "reports" && parts[1] && parts[2] === "delete") {
+    hub.deleteReportRun(parts[1], str((await body(req)).uuid, "uuid"));
     return json({ ok: true });
   }
-  if (method === "POST" && parts[1] === "sessions" && parts[2] === "start") {
+  if (method === "POST" && parts[0] === "sessions" && parts[1] === "start") {
     const b = await body(req);
     return json(await hub.startSession(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
   }
-  if (method === "POST" && parts[1] === "sessions" && parts[2] === "start-all") return json(await hub.startAll());
-  if (method === "POST" && parts[1] === "sessions" && parts[2] === "stop-all") return json(hub.stopAll());
-  if (method === "POST" && parts[1] === "sessions" && (parts[2] === "stop" || parts[2] === "interrupt" || parts[2] === "restart")) {
+  if (method === "POST" && parts[0] === "sessions" && parts[1] === "start-all") return json(await hub.startAll());
+  if (method === "POST" && parts[0] === "sessions" && parts[1] === "stop-all") return json(hub.stopAll());
+  if (method === "POST" && parts[0] === "sessions" && (parts[1] === "stop" || parts[1] === "interrupt" || parts[1] === "restart")) {
     const b = await body(req);
     const role = str(b.role, "role");
     const instance = optInstance(b.instance) ?? 1;
-    return json(parts[2] === "restart" ? await hub.restartSession(role, instance) : hub.controlSession(role, instance, parts[2]));
+    return json(parts[1] === "restart" ? await hub.restartSession(role, instance) : hub.controlSession(role, instance, parts[1]));
   }
-  if (method === "GET" && parts[1] === "usage") return json(await hub.usage(url.searchParams.get("refresh") === "1"));
-  if (method === "POST" && parts[1] === "env" && parts[2] === "action") {
+  if (method === "POST" && parts[0] === "env" && parts[1] === "action") {
     const b = await body(req);
     return json(await hub.envAction(undefined, envRequest(b), envWait(b.wait)));
   }
-  if (method === "GET" && parts[1] === "env" && parts[2] === "logs") {
+  if (method === "GET" && parts[0] === "env" && parts[1] === "logs") {
     return json(hub.envLogs(str(url.searchParams.get("copy"), "copy"), envLogsQuery(url.searchParams)));
   }
-  if (method === "POST" && parts[1] === "schedules" && parts[2] && parts[3] === "run") return json({ run: await hub.runSchedule(parts[2]) });
-  if (method === "GET" && parts[1] === "contract" && parts[2]) {
-    return new Response(hub.contractFor(parts[2], Number(url.searchParams.get("instance") ?? 1)), { headers: { "content-type": "text/markdown; charset=utf-8" } });
+  if (method === "POST" && parts[0] === "schedules" && parts[1] && parts[2] === "run") return json({ run: await hub.runSchedule(parts[1]) });
+  if (method === "GET" && parts[0] === "contract" && parts[1]) {
+    return new Response(hub.contractFor(parts[1], Number(url.searchParams.get("instance") ?? 1)), { headers: { "content-type": "text/markdown; charset=utf-8" } });
   }
-  if (method === "POST" && parts[1] === "cards" && parts[2] && !parts[3]) {
-    const card = await cardOp(hub, parts[2], await body(req), OWNER_ACTOR);
+  if (method === "POST" && parts[0] === "cards" && parts[1] && !parts[2]) {
+    const card = await cardOp(hub, parts[1], await body(req), OWNER_ACTOR);
     return json({ card, next: hub.nextOf(card) });
   }
-  if (method === "POST" && parts[1] === "send") {
+  if (method === "POST" && parts[0] === "send") {
     const b = await body(req);
     return json(hub.send(OWNER_ACTOR, { to: str(b.to, "to"), verb: optStr(b.verb), text: typeof b.text === "string" ? b.text : "", card: optStr(b.card) }));
   }
@@ -311,10 +342,10 @@ export async function handleBoard(hub: Hub, req: Request, page: (pathname: strin
 }
 
 /** Wraps a handler: known errors → `{ error }` with their status; anything else → 500 and a log line. */
-export function guarded(hub: Hub, handler: (hub: Hub, req: Request) => Promise<Response>) {
+export function guarded(handler: (req: Request) => Promise<Response>) {
   return async (req: Request): Promise<Response> => {
     try {
-      return await handler(hub, req);
+      return await handler(req);
     } catch (error) {
       const http = toHttpError(error);
       if (http) return json({ error: http.message }, http.status);

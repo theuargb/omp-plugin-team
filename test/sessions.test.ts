@@ -3,11 +3,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
-import { hubFiles, socketPath } from "../src/shared/paths.ts";
 import type { Delivery, LaunchPlan, PollResponse, RegisterResponse, RosterView, WhoResponse } from "../src/shared/protocol.ts";
-import { card, fixtureRoot } from "./helpers.ts";
+import { card, fixtureRoot, spawnHub } from "./helpers.ts";
 
-const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 const U = "0193a000-0000-7000-8000-000000000001";
 const FAKE_OMP = `#!/usr/bin/env bash
 root="$(dirname "$0")"
@@ -32,6 +30,8 @@ exit 0
 let root: string;
 let client: HubClient;
 let proc: ReturnType<typeof Bun.spawn>;
+let boardBase: string;
+let project: string;
 
 interface Run {
   outcome: string;
@@ -86,14 +86,10 @@ beforeAll(async () => {
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "tmux"), FAKE_TMUX);
   chmodSync(join(root, "bin", "tmux"), 0o755);
-  client = new HubClient(root);
-  proc = Bun.spawn(["bun", MAIN, "--root", root], {
-    stdout: "ignore",
-    stderr: "inherit",
-    env: { ...process.env, OMP_TEAM_OMP: omp, PATH: `${join(root, "bin")}:${process.env.PATH}` },
-  });
-  await until(async () => (existsSync(socketPath(root)) ? true : undefined));
-  await client.get("/health");
+  const hub = await spawnHub(root, { OMP_TEAM_OMP: omp, PATH: `${join(root, "bin")}:${process.env.PATH}` });
+  ({ proc, client } = hub);
+  boardBase = hub.board;
+  project = hub.project;
 });
 
 afterAll(() => {
@@ -160,11 +156,10 @@ describe("role sessions, schedules, notifications", () => {
   });
 
   test("role model: the board sets it, team.jsonc keeps its comments, a live poll returns it", async () => {
-    const base = readFileSync(hubFiles(join(root, ".team")).board, "utf8").trim().replace(/\/?$/, "/");
     const board = async (method: string, path: string, body?: unknown) => {
-      const res = await fetch(`${base}api/${path}`, {
+      const res = await fetch(`${boardBase}api/p/${project}/${path}`, {
         method,
-        headers: { origin: base.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        headers: { origin: boardBase.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       return { status: res.status, json: (await res.json()) as Record<string, unknown> };

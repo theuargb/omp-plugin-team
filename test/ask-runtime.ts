@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import type { ExtensionFormDialogResult } from "@oh-my-pi/pi-coding-agent";
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
 import { OWNER_ACTOR } from "../src/hub/hub.ts";
-import { guarded, handleBoard } from "../src/hub/server.ts";
+import { guarded, handleBoardRequest } from "../src/hub/server.ts";
 import type { AskDecision, BoardAsk } from "../src/shared/protocol.ts";
-import { hub, restartHub, runtime, socket, until } from "./sdk-runtime.ts";
+import { daemon, hub, restartHub, root, runtime, socket, until } from "./sdk-runtime.ts";
 
-const board = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: guarded(hub, (_, r) => handleBoard(hub, r, async () => new Response())) });
+const board = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: guarded((r) => handleBoardRequest(daemon, r, async () => new Response())) });
+const project = daemon.byRoot(root)!.id;
 const submit = async (ask: BoardAsk, decision: AskDecision) => {
-  const response = await fetch(`${board.url}api/asks/${ask.id}/answer`, { method: "POST", headers: { origin: board.url.origin }, body: JSON.stringify(decision) });
+  const response = await fetch(`${board.url}api/p/${project}/asks/${ask.id}/answer`, { method: "POST", headers: { origin: board.url.origin }, body: JSON.stringify(decision) });
   assert.equal(response.status, 200, await response.text());
 };
 const simple = '<form><label>Which?<input name="answer" value="default"></label></form>';

@@ -5,7 +5,8 @@ import { FileIcon, FileTextIcon, ImageIcon } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type ReportFile } from "@/api";
+import { projectApi, type ReportFile } from "@/api";
+import { useProject } from "@/project";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { EmptyState } from "@/shell/EmptyState";
 import { Time } from "@/shell/Time";
@@ -19,11 +20,12 @@ function size(bytes: number): string {
 }
 
 function Viewer({ report, file }: { report: string; file: ReportFile }) {
+  const project = useProject();
   const image = IMAGE.test(file.path);
   const text = useQuery({
     // The mtime re-reads a file that changed (a log being written).
-    queryKey: ["report-file", report, file.path, file.mtime],
-    queryFn: () => api<string>("GET", `reports/${encodeURIComponent(report)}/file?path=${encodeURIComponent(file.path)}`),
+    queryKey: ["report-file", project, report, file.path, file.mtime],
+    queryFn: () => projectApi<string>(project, "GET", `reports/${encodeURIComponent(report)}/file?path=${encodeURIComponent(file.path)}`),
     enabled: !image,
   });
   if (image) return <img src={`${fileUrl(report, file.path)}&t=${file.mtime}`} alt={file.path} className="max-w-full self-start rounded border" />;
@@ -51,9 +53,10 @@ function Viewer({ report, file }: { report: string; file: ReportFile }) {
 }
 
 export function FilesReport({ report }: { report: string }) {
+  const project = useProject();
   const files = useQuery({
-    queryKey: ["report-files", report],
-    queryFn: async () => (await api<{ files: ReportFile[] }>("GET", `reports/${encodeURIComponent(report)}`)).files,
+    queryKey: ["report-files", project, report],
+    queryFn: async () => (await projectApi<{ files: ReportFile[] }>(project, "GET", `reports/${encodeURIComponent(report)}`)).files,
     // Roles write report files without telling the hub: look again now and then.
     refetchInterval: 15_000,
   });

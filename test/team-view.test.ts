@@ -5,28 +5,23 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient } from "../src/client/hub-client.ts";
 import type { BoardData } from "../src/hub/hub.ts";
-import { hubFiles } from "../src/shared/paths.ts";
 import type { PollResponse, RegisterResponse } from "../src/shared/protocol.ts";
-import { card, fixtureRoot } from "./helpers.ts";
+import { card, fixtureRoot, spawnHub } from "./helpers.ts";
 
-const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 let root: string;
 let base: string;
 let client: HubClient;
 let proc: ReturnType<typeof Bun.spawn>;
 
-const board = async () => (await (await fetch(`${base}api/board`)).json()) as BoardData;
+const board = async () => (await (await fetch(`${base}board`)).json()) as BoardData;
 const register = (role: string) => client.post<RegisterResponse>("/sessions/register", { sessionId: `${role}-1`, pid: process.pid, role });
 const move = (key: string, to: string) => client.post("/cards/move", { key, id: "T-0001", to, note: `to ${to}` });
 
 beforeAll(async () => {
   root = fixtureRoot([card("T-0001", "open"), card("R-0001", "handed-off", { by: "implementer" })]);
-  client = new HubClient(root);
-  proc = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "inherit" });
-  const urlFile = hubFiles(join(root, ".team")).board;
-  // The hub is another process: wait for it to publish its board URL (fake timers cannot drive it).
-  for (let i = 0; i < 100 && !existsSync(urlFile); i++) await Bun.sleep(100);
-  base = readFileSync(urlFile, "utf8").trim();
+  const hub = await spawnHub(root);
+  ({ proc, client } = hub);
+  base = `${hub.board}api/p/${hub.project}/`;
 });
 
 afterAll(() => {

@@ -6,6 +6,7 @@ import { type BoardData, type CrewSlot, type WhoEntry } from "@/api.ts";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { NO_TMUX, interruptSession, restartSession, startAllSessions, startSession, stopAllSessions, stopSession } from "@/actions.ts";
+import { useProject } from "@/project.ts";
 import { ConfirmPopover } from "@/shell/ConfirmPopover.tsx";
 import { localWhen, when } from "@/format.ts";
 import { PageSummary } from "@/shell/PageBar.tsx";
@@ -39,11 +40,12 @@ export function slotInfo(data: BoardData, slot: CrewSlot): SlotInfo {
 
 /** Start (no kept session), or Resume (the roster keeps one); `New` is offered separately via `NewSessionButton`. */
 export function StartButton({ data, slot, size = "xs", variant = "default" }: { data: BoardData; slot: CrewSlot; size?: "xs" | "sm"; variant?: "default" | "ghost" | "outline" }) {
+  const project = useProject();
   const [busy, setBusy] = useState(false);
   const { kept } = slotInfo(data, slot);
   const go = async (fresh: boolean) => {
     setBusy(true);
-    await startSession(slot.role, slot.instance, fresh);
+    await startSession(project, slot.role, slot.instance, fresh);
     setBusy(false);
   };
   return (
@@ -63,6 +65,7 @@ export function StartButton({ data, slot, size = "xs", variant = "default" }: { 
 }
 
 export function NewSessionButton({ data, slot, size = "xs" }: { data: BoardData; slot: CrewSlot; size?: "xs" | "sm" }) {
+  const project = useProject();
   const [busy, setBusy] = useState(false);
   const { kept } = slotInfo(data, slot);
   if (!kept) return null;
@@ -74,7 +77,7 @@ export function NewSessionButton({ data, slot, size = "xs" }: { data: BoardData;
       title={data.tmux ? `start a new session for ${kept.label}` : NO_TMUX}
       onClick={async () => {
         setBusy(true);
-        await startSession(slot.role, slot.instance, true);
+        await startSession(project, slot.role, slot.instance, true);
         setBusy(false);
       }}
     >
@@ -85,6 +88,7 @@ export function NewSessionButton({ data, slot, size = "xs" }: { data: BoardData;
 
 /** Interrupt / Restart / Stop of a live session (the role pane's session tab). */
 export function SessionControls({ data, slot, live }: { data: BoardData; slot: CrewSlot; live: WhoEntry }) {
+  const project = useProject();
   const [busy, setBusy] = useState<string | null>(null);
   const run = (name: string, fn: () => Promise<boolean>) => async () => {
     setBusy(name);
@@ -93,13 +97,13 @@ export function SessionControls({ data, slot, live }: { data: BoardData; slot: C
   };
   return (
     <>
-      <Button size="sm" variant="outline" disabled={!live.busy || busy !== null} title={live.busy ? "end the current turn" : "idle"} onClick={run("interrupt", () => interruptSession(slot.role, slot.instance))}>
+      <Button size="sm" variant="outline" disabled={!live.busy || busy !== null} title={live.busy ? "end the current turn" : "idle"} onClick={run("interrupt", () => interruptSession(project, slot.role, slot.instance))}>
         Interrupt
       </Button>
-      <Button size="sm" variant="outline" disabled={!data.tmux || busy !== null} title={data.tmux ? "stop, then resume the same session" : NO_TMUX} onClick={run("restart", () => restartSession(slot.role, slot.instance))}>
+      <Button size="sm" variant="outline" disabled={!data.tmux || busy !== null} title={data.tmux ? "stop, then resume the same session" : NO_TMUX} onClick={run("restart", () => restartSession(project, slot.role, slot.instance))}>
         {busy === "restart" ? "Restarting…" : "Restart"}
       </Button>
-      <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" onConfirm={run("stop", () => stopSession(slot.role, slot.instance))}>
+      <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" onConfirm={run("stop", () => stopSession(project, slot.role, slot.instance))}>
         <Button size="sm" variant="destructive" disabled={busy !== null}>
           Stop
         </Button>
@@ -110,6 +114,7 @@ export function SessionControls({ data, slot, live }: { data: BoardData; slot: C
 
 /** Start every slot that is not running / stop every live session (Team and Town). */
 export function CrewBulkActions({ data }: { data: BoardData }) {
+  const project = useProject();
   const [busy, setBusy] = useState(false);
   const live = data.who.sessions.length;
   const offline = data.crew.length - live;
@@ -125,11 +130,11 @@ export function CrewBulkActions({ data }: { data: BoardData }) {
         variant="outline"
         disabled={!data.tmux || busy || offline === 0}
         title={!data.tmux ? NO_TMUX : `start or resume ${offline} slot${offline === 1 ? "" : "s"} in tmux session “${data.tmuxSession}”`}
-        onClick={run(startAllSessions)}
+        onClick={run(() => startAllSessions(project))}
       >
         {busy ? "Starting…" : "Start all"}
       </Button>
-      <ConfirmPopover title={`Stop all ${live} running session${live === 1 ? "" : "s"}?`} action="Stop all" onConfirm={run(stopAllSessions)}>
+      <ConfirmPopover title={`Stop all ${live} running session${live === 1 ? "" : "s"}?`} action="Stop all" onConfirm={run(() => stopAllSessions(project))}>
         <Button size="xs" variant="outline" disabled={busy || live === 0}>
           Stop all
         </Button>
@@ -202,6 +207,7 @@ export function SlotStatus({ info }: { info: SlotInfo }) {
 export const chip = "rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground";
 
 export function CrewRow({ data, slot, selected, highlighted, base }: { data: BoardData; slot: CrewSlot; selected: boolean; highlighted: boolean; base: Base }) {
+  const project = useProject();
   const navigate = useNavigate();
   const now = useNow();
   const info = slotInfo(data, slot);
@@ -251,7 +257,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
             primary={
               info.live ? (
                 <>
-                  <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" open={stopOpen} onOpenChange={setStopOpen} onConfirm={() => void stopSession(slot.role, slot.instance)}>
+                  <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" open={stopOpen} onOpenChange={setStopOpen} onConfirm={() => void stopSession(project, slot.role, slot.instance)}>
                     <button type="button" tabIndex={-1} aria-hidden className="size-0 p-0" />
                   </ConfirmPopover>
                   <Button size="xs" variant="outline" onClick={() => go("message")}>
@@ -266,10 +272,10 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
               <>
                 {info.live && (
                   <>
-                    <DropdownMenuItem disabled={!info.live.busy} onClick={() => void interruptSession(slot.role, slot.instance)}>
+                    <DropdownMenuItem disabled={!info.live.busy} onClick={() => void interruptSession(project, slot.role, slot.instance)}>
                       Interrupt turn
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!data.tmux} title={data.tmux ? undefined : NO_TMUX} onClick={() => void restartSession(slot.role, slot.instance)}>
+                    <DropdownMenuItem disabled={!data.tmux} title={data.tmux ? undefined : NO_TMUX} onClick={() => void restartSession(project, slot.role, slot.instance)}>
                       Restart
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => setStopOpen(true)}>Stop…</DropdownMenuItem>
@@ -277,7 +283,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
                   </>
                 )}
                 {info.kept && !info.live && (
-                  <DropdownMenuItem disabled={!data.tmux} onClick={() => void startSession(slot.role, slot.instance, true)}>
+                  <DropdownMenuItem disabled={!data.tmux} onClick={() => void startSession(project, slot.role, slot.instance, true)}>
                     New session
                   </DropdownMenuItem>
                 )}

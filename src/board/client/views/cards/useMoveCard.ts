@@ -1,6 +1,7 @@
 // Board client: optimistic card move (board drop and the pane's Move). The tile/row moves at once; a failure restores it.
 import { useMutation } from "@tanstack/react-query";
-import { api, type BoardData, queryClient } from "@/api.ts";
+import { projectApi, boardQuery, type BoardData, queryClient } from "@/api.ts";
+import { useProject } from "@/project.ts";
 import { fail, ok } from "@/notify.ts";
 
 export interface MoveVars {
@@ -13,13 +14,15 @@ export interface MoveVars {
 }
 
 export function useMoveCard() {
+  const project = useProject();
+  const key = boardQuery(project).queryKey;
   return useMutation({
-    mutationFn: (v: MoveVars) => api("POST", "cards/move", { id: v.id, to: v.to, note: v.note, expectAt: v.expectAt }),
+    mutationFn: (v: MoveVars) => projectApi(project, "POST", "cards/move", { id: v.id, to: v.to, note: v.note, expectAt: v.expectAt }),
     onMutate: async (v) => {
-      await queryClient.cancelQueries({ queryKey: ["board"] });
-      const prev = queryClient.getQueryData<BoardData>(["board"]);
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<BoardData>(key);
       if (prev) {
-        queryClient.setQueryData<BoardData>(["board"], {
+        queryClient.setQueryData<BoardData>(key, {
           ...prev,
           cards: prev.cards.map((c) => (c.id === v.id ? { ...c, status: v.to, column: v.column ?? c.column } : c)),
         });
@@ -27,7 +30,7 @@ export function useMoveCard() {
       return { prev };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(["board"], ctx.prev);
+      if (ctx?.prev) queryClient.setQueryData(key, ctx.prev);
       fail(e.message);
     },
     onSuccess: (_o, v) => ok(`${v.id} → ${v.to}`),

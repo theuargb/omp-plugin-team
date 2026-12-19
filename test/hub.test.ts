@@ -3,11 +3,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
-import { hubFiles, socketPath } from "../src/shared/paths.ts";
+import { homeFiles, socketPath } from "../src/shared/paths.ts";
 import type { Delivery, PolicyCheckResponse, RegisterResponse, SendResponse, WhoResponse } from "../src/shared/protocol.ts";
-import { card, fixtureRoot } from "./helpers.ts";
+import { card, fixtureRoot, HUB_MAIN, spawnHub } from "./helpers.ts";
 
-const MAIN = join(import.meta.dir, "..", "src", "hub", "main.ts");
 let root: string;
 let client: HubClient;
 let proc: ReturnType<typeof Bun.spawn>;
@@ -25,10 +24,7 @@ async function status(promise: Promise<unknown>): Promise<{ status: number; mess
 
 beforeAll(async () => {
   root = fixtureRoot([card("T-0001", "open"), card("R-0001", "handed-off", { by: "implementer" }), card("QA-0001", "open", { by: "qa" })]);
-  client = new HubClient(root);
-  proc = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "inherit" });
-  for (let i = 0; i < 50 && !existsSync(socketPath(root)); i++) await Bun.sleep(100);
-  await client.get("/health");
+  ({ proc, client } = await spawnHub(root));
 });
 
 afterAll(() => {
@@ -114,7 +110,8 @@ describe("hub process", () => {
   });
 
   test("a second hub exits 0 and leaves the first running", async () => {
-    const second = Bun.spawn(["bun", MAIN, "--root", root], { stdout: "ignore", stderr: "ignore" });
+    // Explicit env: Bun.spawn's default env does not see OMP_TEAM_HOME set at runtime (it would reach the real hub).
+    const second = Bun.spawn(["bun", HUB_MAIN], { stdout: "ignore", stderr: "ignore", env: { ...process.env } });
     expect(await second.exited).toBe(0);
     expect((await client.get<{ version: string }>("/health")).version).toBeTruthy();
   });
@@ -122,7 +119,7 @@ describe("hub process", () => {
   test("SIGTERM removes the socket and the pid file", async () => {
     proc.kill("SIGTERM");
     await proc.exited;
-    expect(existsSync(socketPath(root))).toBe(false);
-    expect(existsSync(hubFiles(join(root, ".team")).pid)).toBe(false);
+    expect(existsSync(socketPath())).toBe(false);
+    expect(existsSync(homeFiles().pid)).toBe(false);
   });
 });

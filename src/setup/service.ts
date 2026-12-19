@@ -1,30 +1,27 @@
-// The hub as a systemd user service (`omp-team service install`), so schedules fire with no role session open, plus
-// the pid-file stop the CLI uses for a hub it started itself.
+// The machine hub as a systemd user service (`omp-team service install`), so schedules fire with no role session
+// open, plus the pid-file stop the CLI uses for a hub it started itself.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HubClient, isConnectionError } from "../client/hub-client.ts";
-import { loadConfig } from "../config/load.ts";
-import { hubFiles, serviceFile, serviceName, stateDir } from "../shared/paths.ts";
-import type { Health } from "../shared/protocol.ts";
+import { homeFiles, SERVICE_NAME, serviceFile, teamHome } from "../shared/paths.ts";
+import type { DaemonHealth } from "../shared/protocol.ts";
 
 const HUB_MAIN = fileURLToPath(new URL("../hub/main.ts", import.meta.url));
 const READY_MS = 5_000;
 
-export function readPid(root: string): number | undefined {
+export function readPid(): number | undefined {
   try {
-    const config = loadConfig(root);
-    const pid = Number(readFileSync(hubFiles(stateDir(root, config.stateDir)).pid, "utf8").trim());
-    return pid || undefined;
+    return Number(readFileSync(homeFiles().pid, "utf8").trim()) || undefined;
   } catch {
     return undefined;
   }
 }
 
 /** Stops the hub by its pid file; false when none ran. */
-export async function stopHub(root: string): Promise<boolean> {
-  const pid = readPid(root);
+export async function stopHub(): Promise<boolean> {
+  const pid = readPid();
   if (!pid) return false;
   try {
     process.kill(pid, "SIGTERM");
@@ -47,16 +44,18 @@ export async function stopHub(root: string): Promise<boolean> {
 const literal = (s: string) => s.replaceAll("%", "%%");
 const quote = (s: string) => `"${literal(s).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 
-export function unitText(root: string, bun: string, hubMain: string, path: string): string {
+/** `env`: PATH plus the hub settings set at install (`OMP_TEAM_HOME`, `OMP_TEAM_BOARD_PORT`). */
+export function unitText(bun: string, hubMain: string, home: string, env: Record<string, string>): string {
   return `[Unit]
-Description=omp-team hub for ${literal(root)}
+Description=omp-team hub (serves every project)
 
 [Service]
 Type=simple
-WorkingDirectory=${literal(root)}
-ExecStart=${quote(bun)} ${quote(hubMain)} --root ${quote(root)}
-Environment=${quote(`PATH=${path}`)}
-Restart=always
+WorkingDirectory=${literal(home)}
+ExecStart=${quote(bun)} ${quote(hubMain)}
+${Object.entries(env)
+  .map(([k, v]) => `Environment=${quote(`${k}=${v}`)}\n`)
+  .join("")}Restart=always
 RestartSec=2
 KillMode=process
 
@@ -76,12 +75,12 @@ function must(...args: string[]): void {
 }
 
 /** Waits for the hub to answer on its socket. */
-export async function waitHealthy(root: string): Promise<Health> {
-  const client = new HubClient(root);
+export async function waitHealthy(): Promise<DaemonHealth> {
+  const client = new HubClient();
   const deadline = Date.now() + READY_MS;
   for (;;) {
     try {
-      return await client.get<Health>("/health");
+      return await client.get<DaemonHealth>("/hub/health");
     } catch (error) {
       if (!isConnectionError(error) || Date.now() > deadline) throw error;
     }
@@ -89,36 +88,42 @@ export async function waitHealthy(root: string): Promise<Health> {
   }
 }
 
-export async function installService(root: string): Promise<Health> {
+export async function installService(): Promise<DaemonHealth> {
   if (!Bun.which("systemctl")) throw new Error("team: omp-team service needs systemd (systemctl --user)");
-  const file = serviceFile(root);
+  const file = serviceFile();
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, unitText(root, process.execPath, HUB_MAIN, process.env.PATH ?? "/usr/bin:/bin"));
+  mkdirSync(teamHome(), { recursive: true });
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+  for (const k of ["OMP_TEAM_HOME", "OMP_TEAM_BOARD_PORT"]) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  writeFileSync(file, unitText(process.execPath, HUB_MAIN, teamHome(), env));
   must("daemon-reload");
-  must("enable", serviceName(root));
+  must("enable", SERVICE_NAME);
   // The unit exists before the old hub stops, so sessions that notice the gap start the unit, not a stray hub.
-  await stopHub(root);
-  must("restart", serviceName(root));
-  return waitHealthy(root);
+  await stopHub();
+  must("restart", SERVICE_NAME);
+  return waitHealthy();
 }
 
-export function uninstallService(root: string): boolean {
-  const file = serviceFile(root);
+export function uninstallService(): boolean {
+  const file = serviceFile();
   if (!existsSync(file)) return false;
-  systemctl("disable", "--now", serviceName(root));
+  systemctl("disable", "--now", SERVICE_NAME);
   rmSync(file);
   must("daemon-reload");
   return true;
 }
 
-export function serviceState(root: string): { installed: boolean; enabled: string; active: string } {
-  if (!existsSync(serviceFile(root))) return { installed: false, enabled: "-", active: "-" };
-  return { installed: true, enabled: systemctl("is-enabled", serviceName(root)).out, active: systemctl("is-active", serviceName(root)).out };
+export function serviceState(): { installed: boolean; enabled: string; active: string } {
+  if (!existsSync(serviceFile())) return { installed: false, enabled: "-", active: "-" };
+  return { installed: true, enabled: systemctl("is-enabled", SERVICE_NAME).out, active: systemctl("is-active", SERVICE_NAME).out };
 }
 
-/** `systemctl --user <verb>` on the root's unit (hub start/stop/restart when the service is installed). */
-export function serviceVerb(root: string, verb: "start" | "stop" | "restart"): void {
-  must(verb, serviceName(root));
+/** `systemctl --user <verb>` on the hub's unit (hub start/stop/restart when the service is installed). */
+export function serviceVerb(verb: "start" | "stop" | "restart"): void {
+  must(verb, SERVICE_NAME);
 }
 
 export function lingerOff(): boolean {

@@ -8,6 +8,7 @@ export async function runFixture(script: string) {
     cwd: root,
     env: {
       PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: `${root}/agent`, OMP_TEAM_CONFIG: `${root}/.agents/team.jsonc`, OMP_TEAM_ROLE: "review",
+      OMP_TEAM_HOME: `${root}/.home`,
       // Under a bun embedded in another binary (`BUN_BE_BUN=1 omp test`), process.execPath is that binary.
       ...(process.env.BUN_BE_BUN ? { BUN_BE_BUN: process.env.BUN_BE_BUN } : {}),
     },

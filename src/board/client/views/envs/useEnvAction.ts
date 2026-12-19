@@ -2,13 +2,15 @@
 import { useMutation } from "@tanstack/react-query";
 import { type EnvActionBody, postEnvAction } from "@/actions";
 import { type EnvView, queryClient } from "@/api";
+import { useProject } from "@/project";
 import { fail, ok } from "@/notify";
 import type { DotState } from "@/shell/StatusDot";
 
 export function useEnvAction(copy: string) {
+  const project = useProject();
   return useMutation<string, Error, EnvActionBody>({
-    mutationKey: ["env", copy],
-    mutationFn: (body) => postEnvAction(copy, body),
+    mutationKey: ["env", project, copy],
+    mutationFn: (body) => postEnvAction(project, copy, body),
     onSuccess: (text) => ok(text),
     onError: (e) => fail(e.message),
     onSettled: () => void queryClient.invalidateQueries(),

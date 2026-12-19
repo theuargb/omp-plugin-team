@@ -1,16 +1,24 @@
+import { mkdirSync } from "node:fs";
 import { createMockModel, type MockHandler } from "@oh-my-pi/pi-ai/providers/mock";
 import { createAgentSession, SessionManager, Settings, type ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import pkg from "../package.json";
 import ompTeam from "../src/extension/index.ts";
+import { Daemon } from "../src/hub/daemon.ts";
 import { Hub } from "../src/hub/hub.ts";
-import { guarded, handleSocket } from "../src/hub/server.ts";
-import { socketPath } from "../src/shared/paths.ts";
+import { guarded, handleDaemonSocket } from "../src/hub/server.ts";
+import { socketPath, teamHome } from "../src/shared/paths.ts";
 
 export const root = process.cwd();
-const makeHub = () => new Hub(root, { persist: false, version: pkg.version });
+mkdirSync(teamHome(), { recursive: true });
+export const daemon = new Daemon({ version: pkg.version });
+const makeHub = () => {
+  const made = new Hub(root, { persist: false, version: pkg.version });
+  daemon.add(made);
+  return made;
+};
 export let hub = makeHub();
-const listen = () => Bun.serve({ unix: socketPath(root), fetch: guarded(hub, handleSocket) });
+const listen = () => Bun.serve({ unix: socketPath(), fetch: guarded((r) => handleDaemonSocket(daemon, r)) });
 export let socket = listen();
 
 export function restartHub() {

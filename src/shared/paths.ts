@@ -1,5 +1,4 @@
 // Where a team lives on disk. Dependency-free: the omp extension imports it.
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -50,35 +49,37 @@ export function configPath(root: string): string {
   return override ? resolve(override) : join(root, CONFIG_FILE);
 }
 
-/** Unix socket of the root's hub; hashed so the path stays under the 108-byte limit. */
-export function socketPath(root: string): string {
-  return join(process.env.XDG_RUNTIME_DIR || tmpdir(), `omp-team-${rootHash(root)}.sock`);
+/** The machine hub's own files (pid, log, board URL, project registry): `$OMP_TEAM_HOME`, else XDG state. */
+export function teamHome(): string {
+  return process.env.OMP_TEAM_HOME || join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "omp-team");
 }
 
-/** Short stable id of a team root (socket and service names). */
-export function rootHash(root: string): string {
-  return createHash("sha1").update(resolve(root)).digest("hex").slice(0, 12);
+export function homeFiles() {
+  const home = teamHome();
+  return { pid: join(home, "hub.pid"), log: join(home, "hub.log"), board: join(home, "board.url"), projects: join(home, "projects.json") };
 }
 
-/** systemd user unit of the root's hub (`omp-team service install`). */
-export function serviceName(root: string): string {
-  return `omp-team-${rootHash(root)}.service`;
+/** Unix socket of the machine hub (one per user; `$OMP_TEAM_HOME` gives tests their own). */
+export function socketPath(): string {
+  if (process.env.OMP_TEAM_HOME) return join(process.env.OMP_TEAM_HOME, "hub.sock");
+  if (process.env.XDG_RUNTIME_DIR) return join(process.env.XDG_RUNTIME_DIR, "omp-team.sock");
+  return join(tmpdir(), `omp-team-${process.getuid?.() ?? 0}.sock`);
 }
 
-export function serviceFile(root: string): string {
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "systemd", "user", serviceName(root));
+/** systemd user unit of the machine hub (`omp-team service install`). */
+export const SERVICE_NAME = "omp-team.service";
+
+export function serviceFile(): string {
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "systemd", "user", SERVICE_NAME);
 }
 
 export function stateDir(root: string, configured?: string): string {
   return resolve(root, configured ?? DEFAULT_STATE_DIR);
 }
 
-/** The hub's files inside the state dir. */
+/** A project's hub state inside its state dir. */
 export function hubFiles(state: string) {
   return {
-    pid: join(state, "hub.pid"),
-    log: join(state, "hub.log"),
-    board: join(state, "board.url"),
     inbox: join(state, "inbox.jsonl"),
     acks: join(state, "acks.jsonl"),
     router: join(state, "router.json"),

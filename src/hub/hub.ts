@@ -1,5 +1,6 @@
-// The hub: one process per team root. Owns the config (hot-reloaded), the tracker, live sessions, the durable inbox and
-// the wake router. Every card change goes through the workflow engine with the actor taken from the session key.
+// The hub of one project (team root); the machine hub (daemon.ts) holds one per project it serves. Owns the config
+// (hot-reloaded), the tracker, live sessions, the durable inbox and the wake router. Every card change goes through
+// the workflow engine with the actor taken from the session key.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +59,7 @@ import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
 import { Inbox, type InboxItem } from "./inbox.ts";
 import { type Notice, type NoticeKind, Notifier } from "./notify.ts";
-import { leaseHeld, listModelRoles, type ModelRoleOption, ompPath, readUsage, tmuxPath, type UsageView } from "./omp.ts";
+import { leaseHeld, listModelRoles, type ModelRoleOption, ompPath, tmuxPath } from "./omp.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
@@ -169,6 +170,8 @@ export interface HubOptions {
   /** How long a stopping session gets to exit on its own. Default 10 s. */
   stopGraceMs?: number;
   version?: string;
+  /** The project's team.jsonc. Default `configPath(root)`. */
+  configFile?: string;
 }
 
 export interface MoveInput {
@@ -195,6 +198,7 @@ export class Hub {
   readonly envs: Environments;
   readonly mutex = new Mutex();
   readonly version: string;
+  readonly configFile: string;
   boardUrl?: string;
   socket?: string;
   private configMtime = 0;
@@ -205,8 +209,6 @@ export class Hub {
   private lastWrite = new Map<string, string>();
   private lastLocks = "";
   private modelRoleCache?: { at: number; roles: ModelRoleOption[] };
-  private usageCache?: { at: number; view: UsageView };
-  private usageInflight?: Promise<UsageView>;
   private readonly isAlive: (pid: number) => boolean;
   private readonly kill: (pid: number) => void;
   private readonly stopGraceMs: number;
@@ -222,6 +224,7 @@ export class Hub {
     options: HubOptions = {},
   ) {
     this.version = options.version ?? "0.0.0";
+    this.configFile = options.configFile ?? configPath(root);
     this.isAlive = options.isAlive ?? pidAlive;
     this.kill = options.kill ?? ((pid) => process.kill(pid, "SIGTERM"));
     this.stopGraceMs = options.stopGraceMs ?? 10_000;
@@ -297,17 +300,16 @@ export class Hub {
 
   /** Re-reads team.jsonc when it changed; a broken file keeps the last good config and sets `configError`. */
   reloadConfig(force = false): void {
-    const file = configPath(this.root);
     let mtime = 0;
     try {
-      mtime = statSync(file).mtimeMs;
+      mtime = statSync(this.configFile).mtimeMs;
     } catch {
       // Missing file: loadConfig reports it.
     }
     if (!force && mtime === this.configMtime) return;
     this.configMtime = mtime;
     try {
-      const config = loadConfig(this.root);
+      const config = loadConfig(this.root, this.configFile);
       const prev = this.config;
       this.config = config;
       this.configError = undefined;
@@ -400,6 +402,12 @@ export class Hub {
     });
   }
 
+  /** Live sessions, busy ones and open board asks (the machine hub's project list). */
+  summary(): { sessions: number; busy: number; asks: number } {
+    const all = this.sessions.all();
+    return { sessions: all.length, busy: all.filter((s) => s.busy).length, asks: all.filter((s) => s.ask).length };
+  }
+
   health(): Health {
     return {
       version: this.version,
@@ -438,7 +446,7 @@ export class Hub {
   /** Writes `roles.<role>.model` / `.effort` into team.jsonc (comments kept; null removes the key) and reloads. */
   setRoleModel(role: string, model: string | null, effort: string | null): RoleModel {
     if (!this.requireConfig().roles.has(role)) throw new HttpError(404, `team: unknown role ${role}`);
-    const file = configPath(this.root);
+    const file = this.configFile;
     let text = readFileSync(file, "utf8");
     text = setRoleKey(text, role, "model", model ?? undefined);
     text = setRoleKey(text, role, "effort", effort ?? undefined);
@@ -462,26 +470,6 @@ export class Hub {
     const roles = await listModelRoles(omp, this.root);
     this.modelRoleCache = { at: Date.now(), roles };
     return roles;
-  }
-
-  /** Every authenticated omp account with its usage limits (`omp usage`), cached for a minute. */
-  async usage(refresh: boolean): Promise<UsageView> {
-    if (!refresh && this.usageCache && Date.now() - this.usageCache.at < 60_000) return this.usageCache.view;
-    const omp = ompPath();
-    if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
-    if (this.usageInflight) {
-      const view = await this.usageInflight;
-      if (!refresh) return view;
-    }
-    const read = readUsage(omp, this.root, refresh);
-    this.usageInflight = read;
-    try {
-      const view = await read;
-      this.usageCache = { at: Date.now(), view };
-      return view;
-    } finally {
-      if (this.usageInflight === read) this.usageInflight = undefined;
-    }
   }
 
   /** What a live session reports it runs on. */

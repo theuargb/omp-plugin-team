@@ -47,7 +47,7 @@ export function TownView() {
       </PageBar>
       <MasterDetail
         id="town"
-        list={<TownScene data={data} onOpen={onOpen} selected={slot?.label} />}
+        list={<TownScene data={data} onOpen={onOpen} onOpenCard={(cardId) => void navigate({ to: "/cards/$cardId", params: { cardId } })} selected={slot?.label} />}
         detail={slot ? <RolePane data={data} slot={slot} tab={tab} base="/town" /> : null}
       />
     </div>

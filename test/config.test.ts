@@ -4,6 +4,12 @@ import { ConfigError, parseConfig } from "../src/config/load.ts";
 import { presetFile, STARTER, starterConfig } from "./helpers.ts";
 
 describe("config", () => {
+  test("board.port is gone: the machine hub owns the board port", () => {
+    const text = readFileSync(STARTER, "utf8").replace('"board": {', '"board": { "port": 7420,');
+    expect(() => parseConfig(text)).toThrow(ConfigError);
+    expect(() => parseConfig(text)).toThrow(/board/);
+  });
+
   test("starter config loads", () => {
     const config = starterConfig();
     expect([...config.roles.keys()]).toEqual(["director", "implementer", "review", "qa", "business", "insights", "upstream", "deploy"]);

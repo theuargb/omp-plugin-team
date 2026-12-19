@@ -25,7 +25,6 @@ export interface InitOptions {
   trackerDir?: string;
   /** maxInstances of the `implementer` role, when the preset has one. */
   implementers?: number;
-  boardPort?: number;
   force?: boolean;
 }
 
@@ -50,7 +49,6 @@ export function renderConfig(options: InitOptions): string {
   if (options.implementers !== undefined && /"implementer"\s*:/.test(text)) {
     text = applyEdits(text, modify(text, ["roles", "implementer", "maxInstances"], options.implementers, fmt));
   }
-  if (options.boardPort !== undefined) text = applyEdits(text, modify(text, ["board", "port"], options.boardPort, fmt));
   return text;
 }
 

@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, useBoard } from "@/api";
+import { projectApi, useBoard } from "@/api";
+import { useProject } from "@/project";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useListNav } from "@/hotkeys";
@@ -12,14 +13,15 @@ import { PageBar, PageSummary } from "@/shell/PageBar";
 import { cn } from "@/lib/utils";
 
 export function ContractsView() {
+  const project = useProject();
   const data = useBoard();
   const params = useParams({ strict: false }) as { role?: string };
   const { raw } = useSearch({ from: "/contracts" });
   const navigate = useNavigate();
   const role = data.roles.find((r) => r.name === params.role)?.name ?? data.roles[0]?.name;
   const contract = useQuery({
-    queryKey: ["contract", role],
-    queryFn: () => api<string>("GET", `contract/${encodeURIComponent(role!)}`),
+    queryKey: ["contract", project, role],
+    queryFn: () => projectApi<string>(project, "GET", `contract/${encodeURIComponent(role!)}`),
     enabled: !!role,
   });
   const pick = (name: string) => name && void navigate({ to: "/contracts/$role", params: { role: name }, search: (s) => s });

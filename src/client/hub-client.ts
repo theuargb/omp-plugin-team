@@ -1,10 +1,11 @@
-// Talks to a team root's hub over its unix socket; starts the hub when it is not running. Dependency-free (runs inside
-// omp): the hub's code is never imported here, only spawned.
+// Talks to the machine hub over its unix socket, about one project (team root) when given one; starts the hub when it
+// is not running. Dependency-free (runs inside omp): the hub's code is never imported here, only spawned.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { configPath, hubFiles, serviceFile, serviceName, socketPath, stateDir } from "../shared/paths.ts";
-import type { Health } from "../shared/protocol.ts";
+import { configPath, homeFiles, SERVICE_NAME, serviceFile, socketPath, teamHome } from "../shared/paths.ts";
+import { CONFIG_HEADER, type DaemonHealth, type Health, ROOT_HEADER } from "../shared/protocol.ts";
 
 export class HubError extends Error {
   constructor(
@@ -27,18 +28,25 @@ export class HubClient {
   static readonly RETRY_MS = 2_000;
   readonly socket: string;
 
-  constructor(readonly root: string) {
-    this.socket = socketPath(root);
+  /** `root`: the project requests are about (the hub opens it on first contact); absent: machine routes only. */
+  constructor(readonly root?: string) {
+    this.socket = socketPath();
   }
 
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["content-type"] = "application/json";
+    if (this.root) {
+      headers[ROOT_HEADER] = this.root;
+      headers[CONFIG_HEADER] = configPath(this.root);
+    }
     const res = await fetch(`http://hub${path}`, {
       method,
       unix: this.socket,
       signal,
       // Env actions may wait up to 600 s for their result; long polls end on their own.
       timeout: false,
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const type = res.headers.get("content-type") ?? "";
@@ -58,47 +66,43 @@ export class HubClient {
     return this.request<T>("POST", path, body, signal);
   }
 
-  /** The hub's health, starting the hub first when nobody answers. */
-  async ensureHub(): Promise<Health> {
+  /** The machine hub's health, starting the hub first when nobody answers. */
+  async ensureDaemon(): Promise<DaemonHealth> {
     try {
-      return await this.get<Health>("/health");
+      return await this.get<DaemonHealth>("/hub/health");
     } catch (error) {
       if (!isConnectionError(error)) throw error;
     }
-    const state = stateDir(this.root, configuredStateDir(this.root));
-    let log = hubFiles(state).log;
-    if (existsSync(serviceFile(this.root))) {
+    let log = homeFiles().log;
+    if (existsSync(serviceFile())) {
       // Installed as a user service (omp-team service install): systemd owns the hub's lifetime.
-      const r = spawnSync("systemctl", ["--user", "start", serviceName(this.root)], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(`team: systemctl --user start ${serviceName(this.root)} failed: ${(r.stderr ?? "").trim()}`);
-      log = `journalctl --user -u ${serviceName(this.root)}`;
+      const r = spawnSync("systemctl", ["--user", "start", SERVICE_NAME], { encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`team: systemctl --user start ${SERVICE_NAME} failed: ${(r.stderr ?? "").trim()}`);
+      log = `journalctl --user -u ${SERVICE_NAME}`;
     } else {
       const bun = Bun.which("bun");
       if (!bun) throw new Error("team: omp-team needs bun in PATH to run its hub");
-      mkdirSync(state, { recursive: true });
+      mkdirSync(teamHome(), { recursive: true });
       const fd = openSync(log, "a");
-      const child = spawn(bun, [HUB_MAIN, "--root", this.root], { detached: true, stdio: ["ignore", fd, fd], cwd: this.root });
+      const child = spawn(bun, [HUB_MAIN], { detached: true, stdio: ["ignore", fd, fd], cwd: homedir() });
       child.unref();
     }
     const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
       await Bun.sleep(200);
       try {
-        return await this.get<Health>("/health");
+        return await this.get<DaemonHealth>("/hub/health");
       } catch (error) {
         if (!isConnectionError(error)) throw error;
       }
     }
     throw new Error(`team: hub did not start, see ${log}`);
   }
-}
 
-/** `stateDir` from team.jsonc without a JSONC parser: the first `"stateDir": "<value>"`. */
-function configuredStateDir(root: string): string | undefined {
-  try {
-    const text = readFileSync(configPath(root), "utf8");
-    return /"stateDir"\s*:\s*"([^"]+)"/.exec(text)?.[1];
-  } catch {
-    return undefined;
+  /** This project's health (the hub started and the project opened first when needed). */
+  async ensureHub(): Promise<Health> {
+    if (!this.root) throw new Error("team: ensureHub needs a project root");
+    await this.ensureDaemon();
+    return this.get<Health>("/health");
   }
 }

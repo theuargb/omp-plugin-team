@@ -175,7 +175,7 @@ from `src/config/schema.ts`; after changing that, run `bun run schema` (a test f
 | `assigners` | roles that may set `assignee` on any card |
 | `dependsOn` | `{ clearedAt: [statuses] }`: a card whose `dependsOn` field (card ids) names a card not in one of these statuses waits. Its next role gets no wake-up and no `team_queue` entry until the last one clears, then is woken (`dependency cleared: <ids>`); the board shows `after <ids> →`. Ids must exist when set |
 | `verbs` | `VERB → { to?, from?, args?, description? }` for `team_send` |
-| `board` | `{ port?, tmuxSession?, columns?: [{ id, label, statuses: [status \| { status, when }], drop?: [{ status, when? }] }] }` |
+| `board` | `{ tmuxSession?, columns?: [{ id, label, statuses: [status \| { status, when }], drop?: [{ status, when? }] }] }` |
 | `resources` | `name → { capacity? (1), scope?: "machine" (every team on this PC, default) \| "root", description? }` |
 | `environments` | `id → { description?, url?, copies?, cwd?, env?, services, tasks?, access?, holdMinutes? }`: supervised services and tasks, see [environments.md](environments.md) |
 | `worktrees` | `{ dir?, base?, setup?, setupWhen?, setupLock? }`; `roles.<r>.worktree: true` enables a worktree per instance, see [environments.md](environments.md) |

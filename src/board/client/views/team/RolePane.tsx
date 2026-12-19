@@ -5,7 +5,8 @@ import { XIcon } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type BoardData, type CrewSlot, EFFORTS, type ModelRoleOption, queryClient, type SendResponse } from "@/api.ts";
+import { projectApi, type BoardData, type CrewSlot, EFFORTS, type ModelRoleOption, queryClient, type SendResponse } from "@/api.ts";
+import { useProject } from "@/project.ts";
 import { PromptInput } from "@/components/ai/chat.tsx";
 import { Queue } from "@/components/ai/queue.tsx";
 import { Button } from "@/components/ui/button";
@@ -114,18 +115,19 @@ function ModelSetting({ data, slot }: { data: BoardData; slot: CrewSlot }) {
 }
 
 function ModelForm({ data, slot, saved }: { data: BoardData; slot: CrewSlot; saved: { model: string; effort: string } }) {
+  const project = useProject();
   const { live } = slotInfo(data, slot);
-  const q = useQuery({ queryKey: ["model-roles"], queryFn: () => api<ModelRoleList>("GET", "model-roles"), staleTime: Infinity });
+  const q = useQuery({ queryKey: ["model-roles", project], queryFn: () => projectApi<ModelRoleList>(project, "GET", "model-roles"), staleTime: Infinity });
   const [model, setModel] = useState(saved.model);
   const [effort, setEffort] = useState(saved.effort);
   const [saving, setSaving] = useState(false);
   const roles = q.data?.roles ?? [];
   const listed = !model || roles.some((r) => `@${r.role}` === model);
-  const refresh = () => act(async () => void queryClient.setQueryData(["model-roles"], await api<ModelRoleList>("GET", "model-roles?refresh=1")));
+  const refresh = () => act(async () => void queryClient.setQueryData(["model-roles", project], await projectApi<ModelRoleList>(project, "GET", "model-roles?refresh=1")));
   const save = async () => {
     setSaving(true);
     await act(async () => {
-      await api("POST", `roles/${encodeURIComponent(slot.role)}/model`, { model: model || null, effort: effort || null });
+      await projectApi(project, "POST", `roles/${encodeURIComponent(slot.role)}/model`, { model: model || null, effort: effort || null });
       return `${slot.role}: ${model || "session's own model"}, effort ${effort || (model.startsWith("@") ? "the omp role's" : "default")}`;
     });
     setSaving(false);
@@ -199,6 +201,7 @@ function Inbox({ data, slot }: { data: BoardData; slot: CrewSlot }) {
 }
 
 function SendForm({ data, slot }: { data: BoardData; slot: CrewSlot }) {
+  const project = useProject();
   const targets = data.roles.flatMap((r) => [r.name, ...(r.maxInstances > 1 ? Array.from({ length: r.maxInstances }, (_, i) => `${r.name}#${i + 1}`) : [])]);
   const [picked, setTo] = useState<string | null>(null);
   const preset = targets.includes(slot.label) ? slot.label : slot.role;
@@ -210,7 +213,7 @@ function SendForm({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   const send = async () => {
     setSending(true);
     await act(async () => {
-      const out = await api<SendResponse>("POST", "send", { to, verb, text, card });
+      const out = await projectApi<SendResponse>(project, "POST", "send", { to, verb, text, card });
       setText("");
       return `${out.status}: ${out.detail}`;
     });
@@ -248,9 +251,10 @@ function SendForm({ data, slot }: { data: BoardData; slot: CrewSlot }) {
 }
 
 function Contract({ slot }: { slot: CrewSlot }) {
+  const project = useProject();
   const q = useQuery({
-    queryKey: ["contract", slot.role, slot.instance],
-    queryFn: () => api<string>("GET", `contract/${encodeURIComponent(slot.role)}?instance=${slot.instance}`),
+    queryKey: ["contract", project, slot.role, slot.instance],
+    queryFn: () => projectApi<string>(project, "GET", `contract/${encodeURIComponent(slot.role)}?instance=${slot.instance}`),
   });
   if (q.error) return <p className="text-sm text-fail">{q.error.message}</p>;
   return (

@@ -257,7 +257,6 @@ export const configSchema = z
       .describe("How the owner is told about pings, failed scheduled runs and stuck sessions."),
     board: z
       .object({
-        port: z.number().int().min(0).max(65535).optional().describe("127.0.0.1 port of the board; 0 = any free port. Default 7420 (falls back to any free port)."),
         tmuxSession: z
           .string()
           .regex(/^[\w.-]+$/, "tmux session names: ^[\\w.-]+$")
@@ -413,7 +412,6 @@ export interface CompiledConfig {
   prefixesOfRole: Map<RoleName, string[]>;
   assigners: Set<RoleName>;
   columns: Column[];
-  boardPort: number;
   tmuxSession: string;
   resources: Map<string, ResourceDef>;
   policy: PolicyRule[];

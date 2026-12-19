@@ -1,7 +1,8 @@
 // Environments: sections per env holding a grid of copy cards, a per-copy detail pane, and a bottom logs panel
 // addressed by the URL.
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { api, useBoard } from "@/api";
+import { projectApi, useBoard } from "@/api";
+import { useProject } from "@/project";
 import type { EnvView } from "@/api";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { useListNav } from "@/hotkeys";
@@ -14,6 +15,7 @@ import { EnvPane } from "./EnvPane.tsx";
 import { aggregate, parseLog } from "./useEnvAction.ts";
 
 export function EnvsView() {
+  const project = useProject();
   const envs = useBoard().environments;
   const search = useSearch({ from: "/envs" });
   const { copy } = useParams({ strict: false }) as { copy?: string };
@@ -95,10 +97,9 @@ export function EnvsView() {
       <WithLogs
         open={logOpen}
         title={selected ? `${selected.copy} · ${target.name}` : ""}
-        sourceKey={["env", copy ?? "", search.log]}
+        sourceKey={["env", project, copy ?? "", search.log]}
         source={() =>
-          api<{ file: string; text: string }>(
-            "GET",
+          projectApi<{ file: string; text: string }>(project, "GET",
             `env/logs?copy=${encodeURIComponent(selected?.copy ?? "")}&${target.kind}=${encodeURIComponent(target.name)}&lines=500`,
           )
         }

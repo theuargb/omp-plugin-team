@@ -99,6 +99,32 @@ export interface Health {
   trackerError?: string;
 }
 
+/** A project the machine hub serves; `color` indexes the board's project palette. */
+export interface ProjectView {
+  id: string;
+  name: string;
+  root: string;
+  color: number;
+  sessions: number;
+  busy: number;
+  asks: number;
+  configError?: string;
+  trackerError?: string;
+}
+
+/** The machine hub (one per user): its endpoints and every project it serves. */
+export interface DaemonHealth {
+  version: string;
+  pid: number;
+  socket: string;
+  board?: string;
+  projects: ProjectView[];
+}
+
+/** Socket request headers naming the project a client talks about (its team root and config file). */
+export const ROOT_HEADER = "x-omp-team-root";
+export const CONFIG_HEADER = "x-omp-team-config";
+
 export interface WhoEntry {
   label: string;
   role: string;

@@ -62,7 +62,6 @@
   },
 
   "board": {
-    "port": 7420,
     "columns": [
       { "id": "open", "label": "Open", "statuses": ["open"] },
       { "id": "work", "label": "In progress", "statuses": ["in-progress", "changes"] },

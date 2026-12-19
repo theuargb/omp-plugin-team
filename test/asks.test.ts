@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { HubClient } from "../src/client/hub-client.ts";
+import { Daemon } from "../src/hub/daemon.ts";
 import { Hub, type BoardData } from "../src/hub/hub.ts";
-import { guarded, handleBoard, handleSocket } from "../src/hub/server.ts";
+import { guarded, handleBoardRequest, handleDaemonSocket } from "../src/hub/server.ts";
 import type { AskReply } from "../src/shared/protocol.ts";
 import { fixtureRoot } from "./helpers.ts";
 import { runFixture } from "./sdk-fixture.ts";
@@ -11,9 +12,11 @@ test("native ask resumes the same turn, including local, remote, steering and le
 const root = fixtureRoot();
 const client = new HubClient(root);
 const hub = new Hub(root, { persist: false });
-const socket = Bun.serve({ unix: client.socket, fetch: guarded(hub, handleSocket) });
-const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: guarded(hub, (h, r) => handleBoard(h, r, async () => new Response())) });
-const base = `${server.url}api`;
+const daemon = new Daemon({ version: hub.version });
+const project = daemon.add(hub).id;
+const socket = Bun.serve({ unix: client.socket, fetch: guarded((r) => handleDaemonSocket(daemon, r)) });
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: guarded((r) => handleBoardRequest(daemon, r, async () => new Response())) });
+const base = `${server.url}api/p/${project}`;
 const register = (role: string) => hub.register({ role, sessionId: role, pid: process.pid, busySince: new Date().toISOString() }).key;
 const review = register("review");
 const qa = register("qa");
@@ -37,7 +40,7 @@ function change() {
 afterAll(async () => { await socket.stop(true); await server.stop(true); });
 
 test("SSE publishes a safe projection, validates before claim, and confirms exactly one answer", async () => {
-  const stream = (await fetch(`${base}/events`)).body!.getReader();
+  const stream = (await fetch(`${server.url}api/events`)).body!.getReader();
   await stream.read();
   const reply = wait("one");
   expect(new TextDecoder().decode((await stream.read()).value)).toContain("event: change");

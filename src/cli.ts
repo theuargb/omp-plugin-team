@@ -13,8 +13,8 @@ import { envCopies } from "./env/copies.ts";
 import { envDetail, envLine } from "./env/format.ts";
 import { ENV_ACTIONS, type EnvAction, type EnvActionResponse, type EnvView } from "./env/types.ts";
 import { acquire, type LockSpec, LockTimeoutError, lockDirs, readLocks, specsFor } from "./locks/locks.ts";
-import { configPath, findTeamRoot, serviceFile, serviceName, stateDir } from "./shared/paths.ts";
-import { type Health, type LaunchPlan, launchModelArgs, type RosterView, type WhoResponse } from "./shared/protocol.ts";
+import { configPath, findTeamRoot, SERVICE_NAME, serviceFile, stateDir } from "./shared/paths.ts";
+import { type DaemonHealth, type Health, type LaunchPlan, launchModelArgs, type RosterView, type WhoResponse } from "./shared/protocol.ts";
 import { countCards, formatReport, PLUGIN_DIR, PRESETS, type Preset, renderConfig, runInit } from "./setup/init.ts";
 import { installService, lingerOff, serviceState, serviceVerb, stopHub, uninstallService, waitHealthy } from "./setup/service.ts";
 import { listWorktrees, prepareWorktree, removeWorktree, slotOf, worktreeSlot } from "./worktree/worktree.ts";
@@ -23,18 +23,20 @@ const HUB_MAIN = fileURLToPath(new URL("./hub/main.ts", import.meta.url));
 
 const USAGE = `omp-team — a team of role agents for oh-my-pi
 
-  omp-team init [--preset small|solo] [--tracker-dir DIR] [--implementers N] [--board-port P] [--yes] [--force] [--cwd DIR]
+  omp-team init [--preset small|solo] [--tracker-dir DIR] [--implementers N] [--yes] [--force] [--cwd DIR]
                                  set a project up (interactive unless --yes)
   omp-team start <role> [--instance N] [--new] [omp args…]
                                  open <role>'s omp session (resumes its last one; --new starts fresh)
   omp-team sessions                   the omp session each role instance resumes
   omp-team sessions adopt <role>[#N] <session-id> | forget <role>[#N]
-  omp-team board [--open]             print (or open) the owner's board URL
+  omp-team board [--open]             print (or open) the owner's board URL (this project's, or every project's outside one)
+  omp-team projects                   projects the hub serves: live sessions, root, problems
+  omp-team projects forget [<id|root>]   stop serving a project (default: this one)
   omp-team who                        live role sessions and inbox counts
   omp-team contract <role> [--instance N]  print what a role's session is told
   omp-team doctor                     check bun, config, cards, prompts, git-ignore, locks, hub, plugin
-  omp-team hub run|start|stop|restart|status
-  omp-team service install|uninstall|status   run the hub as a systemd user service (schedules fire and start role sessions without you)
+  omp-team hub run|start|stop|restart|status   the machine-wide hub (one per user, serves every project)
+  omp-team service install|uninstall|status   run the machine-wide hub as a systemd user service (schedules fire and start role sessions without you)
   omp-team schedules                  scheduled role runs: next fire, last outcome
   omp-team schedule run <id>          fire a schedule now
   omp-team lock <res>[,<res>…] [--label L] [--wait SECONDS] -- <cmd…>
@@ -289,29 +291,28 @@ function requireRoot(cwd = process.cwd()): string {
 }
 
 async function serviceCommand(sub: string | undefined): Promise<void> {
-  const root = requireRoot();
   switch (sub) {
     case "install": {
-      const h = await installService(root);
-      console.log(`hub service ${serviceName(root)} enabled · board ${h.board ?? "–"}`);
+      const h = await installService();
+      console.log(`hub service ${SERVICE_NAME} enabled · board ${h.board ?? "–"} · ${h.projects.length} projects`);
       if (lingerOff()) console.log(`note: schedules fire only while you are logged in (for runs while logged out: loginctl enable-linger ${process.env.USER ?? "$USER"})`);
       return;
     }
     case "uninstall":
-      return console.log(uninstallService(root) ? "hub service removed" : "no hub service installed");
+      return console.log(uninstallService() ? "hub service removed" : "no hub service installed");
     case "status":
     case undefined: {
-      const s = serviceState(root);
-      return console.log(s.installed ? `${serviceName(root)}: enabled ${s.enabled}, active ${s.active}` : "no hub service installed");
+      const s = serviceState();
+      return console.log(s.installed ? `${SERVICE_NAME}: enabled ${s.enabled}, active ${s.active}` : "no hub service installed");
     }
     default:
       throw new Error(`unknown service command ${sub}\n${USAGE}`);
   }
 }
 
-async function health(client: HubClient): Promise<Health | undefined> {
+async function health<T extends Health | DaemonHealth>(client: HubClient, path: "/health" | "/hub/health"): Promise<T | undefined> {
   try {
-    return await client.get<Health>("/health");
+    return await client.get<T>(path);
   } catch (error) {
     if (isConnectionError(error)) return undefined;
     throw error;
@@ -336,7 +337,6 @@ async function init(args: string[]): Promise<void> {
   let preset = (flag(args, "--preset") ?? "small") as Preset;
   let trackerDir = flag(args, "--tracker-dir");
   let implementers = flag(args, "--implementers") ? Number(flag(args, "--implementers")) : undefined;
-  const boardPort = flag(args, "--board-port") ? Number(flag(args, "--board-port")) : undefined;
   let force = args.includes("--force");
 
   if (!args.includes("--yes")) {
@@ -364,7 +364,7 @@ async function init(args: string[]): Promise<void> {
   }
   if (!(preset in PRESETS)) throw new Error(`unknown preset ${preset} (${Object.keys(PRESETS).join(", ")})`);
   if (implementers !== undefined && !(implementers >= 1 && implementers <= 9)) throw new Error("--implementers must be 1–9");
-  const report = await runInit({ root, preset, trackerDir, implementers, boardPort, force });
+  const report = await runInit({ root, preset, trackerDir, implementers, force });
   console.log(formatReport(report, preset));
 }
 
@@ -424,13 +424,13 @@ async function doctor(): Promise<void> {
       }
     }
   }
-  const service = serviceState(root);
-  if (service.installed) line(service.active === "active", `hub service ${serviceName(root)}: ${service.enabled}, ${service.active}`);
+  const service = serviceState();
+  if (service.installed) line(service.active === "active", `hub service ${SERVICE_NAME}: ${service.enabled}, ${service.active}`);
   else if (config?.schedules.size) console.log("· no hub service: schedules fire only while a hub runs (omp-team service install)");
   if (Bun.which("omp-team")) line(true, "omp-team on PATH");
   else console.log(`· omp-team not on PATH (scripts call it): ln -s ${PLUGIN_DIR}/src/cli.ts ~/.local/bin/omp-team`);
   const client = new HubClient(root);
-  const h = await health(client);
+  const h = (await health<DaemonHealth>(client, "/hub/health")) && (await health<Health>(client, "/health"));
   if (h) {
     line(!h.configError && !h.trackerError, `hub v${h.version} running · board ${h.board ?? "–"}${h.configError ? ` · config: ${h.configError}` : ""}${h.trackerError ? ` · tracker: ${h.trackerError}` : ""}`);
   } else console.log("· hub not running (starts with the first role session, or: omp-team hub start)");
@@ -440,49 +440,72 @@ async function doctor(): Promise<void> {
   if (failed) process.exit(1);
 }
 
+/** Starts the hub when needed; inside a project also opens it there and answers with its project-scoped board URL. */
+async function ensure(): Promise<{ version: string; socket: string; board?: string }> {
+  const root = findTeamRoot(process.cwd());
+  return root ? new HubClient(root).ensureHub() : new HubClient().ensureDaemon();
+}
+
 async function hubCommand(sub: string | undefined): Promise<void> {
-  const root = requireRoot();
-  const client = new HubClient(root);
-  const unit = existsSync(serviceFile(root));
+  const unit = existsSync(serviceFile());
   switch (sub) {
     case "run": {
-      const out = spawnSync("bun", [HUB_MAIN, "--root", root], { stdio: "inherit" });
+      const out = spawnSync("bun", [HUB_MAIN], { stdio: "inherit" });
       process.exit(out.status ?? 1);
       break;
     }
     case "start": {
-      const h = await client.ensureHub();
+      const h = await ensure();
       console.log(`hub v${h.version} · socket ${h.socket} · board ${h.board ?? "–"}`);
       break;
     }
     case "stop":
       if (unit) {
         try {
-          serviceVerb(root, "stop");
-          console.log(`hub stopped (${serviceName(root)})`);
+          serviceVerb("stop");
+          console.log(`hub stopped (${SERVICE_NAME})`);
         } catch (error) {
           // A live role session saw the hub go and started the unit again, which cancels the stop job.
           if (!/canceled/.test((error as Error).message)) throw error;
-          console.log(`hub stopped; live role sessions started it again (${serviceName(root)})`);
+          console.log(`hub stopped; live role sessions started it again (${SERVICE_NAME})`);
         }
-      } else console.log((await stopHub(root)) ? "hub stopped" : "hub not running");
+      } else console.log((await stopHub()) ? "hub stopped" : "hub not running");
       break;
     case "restart": {
-      if (unit) serviceVerb(root, "restart");
-      else await stopHub(root);
-      const h = unit ? await waitHealthy(root) : await client.ensureHub();
+      if (unit) serviceVerb("restart");
+      else await stopHub();
+      if (unit) await waitHealthy();
+      const h = await ensure();
       console.log(`hub v${h.version} restarted · board ${h.board ?? "–"} (sessions re-register on their own)`);
       break;
     }
     case "status":
     case undefined: {
-      const h = await health(client);
+      const h = await health<DaemonHealth>(new HubClient(), "/hub/health");
       if (!h) return console.log("hub not running");
       console.log(JSON.stringify(h, null, 2));
       break;
     }
     default:
       throw new Error(`unknown hub command ${sub}\n${USAGE}`);
+  }
+}
+
+async function projectsCommand(args: string[]): Promise<void> {
+  const client = new HubClient();
+  if (args[0] === "forget") {
+    const project = args[1] ?? requireRoot();
+    await client.ensureDaemon();
+    await client.post("/hub/forget", { project });
+    return console.log(`forgot ${project}`);
+  }
+  if (args[0]) throw new Error(`unknown projects command ${args[0]}\n${USAGE}`);
+  const { projects } = await client.ensureDaemon();
+  if (!projects.length) return console.log("no projects yet (a project registers when a role session or omp-team command runs in it)");
+  for (const p of projects) {
+    console.log(`${p.id.padEnd(20)} ${p.sessions} live ${p.busy} busy  ${p.root}`);
+    const problem = p.configError ?? p.trackerError;
+    if (problem) console.log(`  ✗ ${problem}`);
   }
 }
 
@@ -496,7 +519,7 @@ async function main(): Promise<void> {
     case "sessions":
       return sessionsCommand(args);
     case "board": {
-      const h = await new HubClient(requireRoot()).ensureHub();
+      const h = await ensure();
       console.log(h.board ?? "board not served");
       if (args.includes("--open") && h.board) spawnSync("xdg-open", [h.board], { stdio: "ignore" });
       return;
@@ -518,6 +541,8 @@ async function main(): Promise<void> {
       return doctor();
     case "hub":
       return hubCommand(args[0]);
+    case "projects":
+      return projectsCommand(args);
     case "service":
       return serviceCommand(args[0]);
     case "schedules":

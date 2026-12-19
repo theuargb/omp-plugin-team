@@ -175,7 +175,6 @@
 
   // The owner's board (omp-team board).
   "board": {
-    "port": 7420,
     "columns": [
       { "id": "design", "label": "Design", "statuses": ["design", "rework"] },
       { "id": "open", "label": "Open", "statuses": ["open"] },
