@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/load.ts";
 import type { CompiledConfig } from "../src/config/schema.ts";
+import { envLine } from "../src/env/format.ts";
 import { type EnvDeps, Environments } from "../src/env/manager.ts";
 import type { EnvActor, EnvOp } from "../src/env/types.ts";
+import { acquire, readLocks, specsFor } from "../src/locks/locks.ts";
 
 const alive = (pid: number) => {
   try {
@@ -31,6 +33,7 @@ function makeConfig(environments: Record<string, unknown>): CompiledConfig {
       transitions: [],
       create: [],
       nextOwner: [],
+      resources: { heavy: { capacity: 1, scope: "root" } },
       environments,
     }),
   );
@@ -47,7 +50,7 @@ let wt: string;
 let envs: Environments[];
 let delivered: { to: { role: string; instance: number }; content: string }[];
 
-function make(config: CompiledConfig, dir = join(tmp, "state")): Environments {
+function make(config: CompiledConfig, dir = join(tmp, "state"), extra: Partial<EnvDeps> = {}): Environments {
   const deps: EnvDeps = {
     root: main,
     config: () => config,
@@ -60,6 +63,7 @@ function make(config: CompiledConfig, dir = join(tmp, "state")): Environments {
     now: () => new Date(),
     pollMs: 50,
     stopGraceMs: 2000,
+    ...extra,
   };
   const e = new Environments(deps, dir);
   envs.push(e);
@@ -109,6 +113,128 @@ const web = (extra: Record<string, unknown> = {}, env: Record<string, unknown> =
   url: "http://localhost:9000",
   services: { web: { start: "touch ready; echo up; exec sleep 30", ready: "test -f ready", ...extra } },
   ...env,
+});
+
+describe("waiting for a lock", () => {
+  const locked = (env: Record<string, unknown> = {}) => makeConfig({ dev: web({ startLock: "heavy" }, env) });
+  const dev = (e: Environments) => e.list()[0];
+
+  /** The stand runs from main, and someone else holds the only slot. */
+  async function busy(config: CompiledConfig, extra: Partial<EnvDeps> = {}) {
+    const e = make(config, undefined, extra);
+    const s = e.request(OWNER, { env: "dev", action: "start" });
+    await e.wait(s.op!.id, 5000, "owner");
+    const free = await acquire(
+      specsFor(config, main, ["heavy"]),
+      { label: "other", command: "build", root: main },
+      { waitMs: 1000, onWait: () => {}, held: new Set() },
+    );
+    return { e, free, pid: dev(e).services[0].pid! };
+  }
+
+  test("a restart leaves the old services running until the slot is free", async () => {
+    const config = locked();
+    let late = 0;
+    const { e, free, pid } = await busy(config, { now: () => new Date(Date.now() + late) });
+    const r = e.request(IMPL, { env: "dev", action: "restart" });
+    expect(r.text).toContain("nothing is stopped");
+    late = 21 * 60_000;
+    expect(dev(e).services[0]).toMatchObject({ phase: "running", pid });
+    expect(dev(e).source?.label).toBe("main");
+    expect(envLine(dev(e))).toContain("still serving main@-");
+    expect(envLine(dev(e))).toContain("restart from implementer#1 waiting for a slot");
+    free();
+    const done = await e.wait(r.op!.id, 5000, "implementer");
+    expect(done.text).toMatch(/READY — .* serves implementer#1 @ - \(started in \S+, waited 21m0\ds\)$/);
+    expect(dev(e).services[0].pid).not.toBe(pid);
+    expect(alive(pid)).toBe(false);
+    expect(readLocks(config, main)[0]).toMatchObject({ holders: [], waiting: [] });
+  });
+
+  test("restarts of one checkout merge while waiting", async () => {
+    const { e, free } = await busy(locked());
+    const a = e.request(IMPL, { env: "dev", action: "restart", from: "main" });
+    const b = e.request(actor("review", 1, "review"), { env: "dev", action: "restart", from: "main" });
+    expect(b.op!.id).toBe(a.op!.id);
+    free();
+    await until(() => dev(e).queue.length === 0);
+    expect(dev(e).recent.filter((o) => o.action === "restart")).toHaveLength(1);
+    expect(delivered.map((d) => d.to.role).sort()).toEqual(["implementer", "review"]);
+  });
+
+  test("a restart that gives up leaves the old services running", async () => {
+    const { e, free, pid } = await busy(locked(), { lockWaitMs: 100 });
+    const r = e.request(IMPL, { env: "dev", action: "restart" });
+    const done = await e.wait(r.op!.id, 5000, "implementer");
+    expect(done.text).toContain("FAILED");
+    expect(done.text).toContain("dev still serves main @");
+    expect(dev(e).services[0]).toMatchObject({ phase: "running", pid });
+    free();
+  });
+
+  test("a hold placed during the wait keeps the restart from running, and the holder's own ops run", async () => {
+    const config = locked({ tasks: { look: { command: "true" } } });
+    const { e, free, pid } = await busy(config);
+    const r = e.request(IMPL, { env: "dev", action: "restart" });
+    e.request(QA, { env: "dev", action: "hold", reason: "sweep" });
+    expect(dev(e).queue[0].state).toBe("queued");
+    const look = e.request(QA, { env: "dev", action: "run", task: "look" });
+    expect((await e.wait(look.op!.id, 5000, "qa")).text).toContain("DONE");
+    free();
+    // The slot is granted to the held restart, which gives it back.
+    await until(() => readLocks(config, main)[0].waiting.length === 0 && readLocks(config, main)[0].holders.length === 0);
+    expect(dev(e).services[0]).toMatchObject({ phase: "running", pid });
+    expect(dev(e).queue[0].state).toBe("queued");
+    e.request(QA, { env: "dev", action: "release" });
+    expect((await e.wait(r.op!.id, 5000, "implementer")).text).toContain("serves implementer#1");
+  });
+
+  test("a hold released during the wait keeps the restart's place in line", async () => {
+    const config = locked();
+    const { e, free } = await busy(config);
+    const r = e.request(IMPL, { env: "dev", action: "restart" });
+    e.request(QA, { env: "dev", action: "hold", reason: "sweep" });
+    e.request(QA, { env: "dev", action: "release" });
+    expect(dev(e).queue[0]).toMatchObject({ state: "waiting", progress: expect.stringContaining("waiting for heavy") });
+    expect(readLocks(config, main)[0].waiting).toHaveLength(1);
+    free();
+    expect((await e.wait(r.op!.id, 5000, "implementer")).text).toContain("READY");
+    expect(dev(e).recent.filter((o) => o.action === "restart")).toHaveLength(1);
+  });
+
+  test("a task waits before it stops the services, and takes the slot once for itself and their start", async () => {
+    const config = locked({ tasks: { reset: { command: "true", services: "restart", lock: "heavy" } } });
+    const { e, free, pid } = await busy(config);
+    const r = e.request(QA, { env: "dev", action: "run", task: "reset" });
+    expect(dev(e).queue[0].state).toBe("waiting");
+    expect(dev(e).services[0]).toMatchObject({ phase: "running", pid });
+    free();
+    expect((await e.wait(r.op!.id, 5000, "qa")).text).toMatch(/DONE \(exit 0, /);
+    expect(dev(e).services[0].phase).toBe("running");
+    expect(dev(e).services[0].pid).not.toBe(pid);
+  });
+
+  test("a start of services that already run takes no slot", async () => {
+    const { e, free } = await busy(locked());
+    const r = e.request(OWNER, { env: "dev", action: "start" });
+    expect((await e.wait(r.op!.id, 2000, "owner")).text).toContain("READY");
+    free();
+  });
+
+  test("a waiting restart survives a restart of the hub", async () => {
+    const config = locked();
+    const { e, free, pid } = await busy(config);
+    const r = e.request(IMPL, { env: "dev", action: "restart" });
+    const dir = join(tmp, "next");
+    cpSync(join(tmp, "state"), dir, { recursive: true });
+    const next = make(config, dir);
+    expect(dev(next).queue).toMatchObject([{ id: r.op!.id, state: "queued" }]);
+    expect(dev(next).services[0]).toMatchObject({ phase: "running", pid });
+    e.request(QA, { env: "dev", action: "hold", reason: "the old hub is gone" });
+    await next.tick();
+    free();
+    expect((await next.wait(r.op!.id, 5000, "implementer")).text).toContain("READY");
+  });
 });
 
 describe("environments", () => {

@@ -32,7 +32,7 @@ const serviceSchema = z
     detached: z.boolean().optional().describe("`start` daemonizes and exits 0 (e.g. `docker compose up -d`); needs `check` and `stop`."),
     check: z.string().min(1).optional().describe("Liveness probe of a detached service, run every 30 s; non-zero = unexpected exit."),
     dependsOn: z.array(envName).optional().describe("Service names; started first, stopped last."),
-    startLock: z.string().optional().describe("Resource held from spawn until ready or failed."),
+    startLock: z.string().optional().describe("Resource an operation that starts the service takes before it stops anything, and holds until it ends."),
   })
   .strict();
 

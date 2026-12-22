@@ -7,7 +7,12 @@ const hhmm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-di
 export function envLine(v: EnvView): string {
   const parts = [v.copy, v.services.map((s) => `${s.name} ${s.phase}${s.pid ? ` pid ${s.pid}` : ""}`).join(" ")];
   if (v.url) parts.push(v.url);
-  if (v.source) parts.push(`serving ${v.source.label}@${v.source.commit}${v.source.dirty ? "+dirty" : ""}`);
+  const waiting = v.queue.find((q) => q.state === "waiting");
+  if (v.source) {
+    const still = waiting && v.services.some((s) => s.phase === "running") ? "still " : "";
+    parts.push(`${still}serving ${v.source.label}@${v.source.commit}${v.source.dirty ? "+dirty" : ""}`);
+  }
+  if (waiting) parts.push(`${waiting.action}${waiting.target ? ` ${waiting.target}` : ""} from ${waiting.from} waiting for a slot`);
   if (v.hold) parts.push(`hold ${v.hold.by}: ${v.hold.reason} until ${hhmm(v.hold.until)}`);
   if (v.queue.length) parts.push(`queue ${v.queue.length}`);
   return parts.join("  ");

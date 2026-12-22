@@ -41,13 +41,15 @@ export interface EnvDeps {
   pollMs?: number;
   /** SIGTERM → SIGKILL grace (default 30000). */
   stopGraceMs?: number;
+  /** How long an op waits for its locks (default 2 h). */
+  lockWaitMs?: number;
 }
 
 interface CopyState {
   services: Record<string, ServiceState>;
   source?: EnvSource;
   hold?: EnvHold;
-  /** Queued and running ops. */
+  /** Queued, waiting and running ops. */
   queue: EnvOp[];
 }
 
@@ -93,8 +95,11 @@ export class Environments {
   private readonly exits = new Map<number, number>();
   private readonly waiters = new Map<string, (() => void)[]>();
   private readonly lastCheck = new Map<string, number>();
+  /** Ops in line for their locks, by id, with what they wait for. A hold sends the op back to the queue, not out of the line. */
+  private readonly inLine = new Map<string, string | undefined>();
   private readonly pollMs: number;
   private readonly graceMs: number;
+  private readonly lockWaitMs: number;
 
   constructor(
     private readonly deps: EnvDeps,
@@ -102,6 +107,7 @@ export class Environments {
   ) {
     this.pollMs = deps.pollMs ?? 2000;
     this.graceMs = deps.stopGraceMs ?? 30_000;
+    this.lockWaitMs = deps.lockWaitMs ?? 2 * HOUR_MS;
     mkdirSync(dir, { recursive: true });
     this.loadRecent();
     this.load();
@@ -165,7 +171,10 @@ export class Environments {
           Object.assign(s, { phase: "stopped", pid: undefined });
         }
       }
-      for (const op of st.queue) if (op.state === "running") interrupted.push(op);
+      for (const op of st.queue) {
+        if (op.state === "running") interrupted.push(op);
+        else if (op.state === "waiting") this.requeue(op);
+      }
       this.states.set(name, st);
     }
     for (const op of interrupted) this.finish(op, false, "hub restarted during this op; check team_env and retry");
@@ -293,7 +302,9 @@ export class Environments {
         since: st.hold?.since ?? now.toISOString(),
         until,
       };
+      for (const op of st.queue) if (op.state === "waiting" && this.blocked(st, op)) this.requeue(op);
       this.touch();
+      this.pump();
       return { text: `held ${cd.name} until ${clock(until)}; others' changes queue until release` };
     }
     if (action === "release") {
@@ -336,13 +347,17 @@ export class Environments {
     const mergeable = action === "start" || action === "restart";
     if (mergeable && !(st.hold && actor.role === OWNER)) {
       const queued = st.queue.find(
-        (o) => o.state === "queued" && (o.action === "start" || o.action === "restart") && o.service === input.service && o.from === from,
+        (o) =>
+          (o.state === "queued" || o.state === "waiting") &&
+          (o.action === "start" || o.action === "restart") &&
+          o.service === input.service &&
+          o.from === from,
       );
       if (queued) {
         if (!queued.requesters.some((r) => r.label === requester.label)) queued.requesters.push(requester);
         if (action === "restart") queued.action = "restart";
         this.touch();
-        return { op: queued, text: `joined queued op ${shortId(queued.id)}: ${queued.action} ${cd.name}${queued.service ? ` ${queued.service}` : ""} from ${from}` };
+        return { op: queued, text: `joined ${queued.state} op ${shortId(queued.id)}: ${queued.action} ${cd.name}${queued.service ? ` ${queued.service}` : ""} from ${from}` };
       }
     }
     const op: EnvOp = {
@@ -362,10 +377,13 @@ export class Environments {
     this.touch();
     this.pump();
     const pos = st.queue.filter((o) => o.state === "queued").indexOf(op) + 1;
+    // A `waiting` op without progress has asked for its locks and was not told to wait.
     const where =
-      op.state === "running"
+      op.state === "running" || (op.state === "waiting" && !op.progress)
         ? "running"
-        : `queued (#${pos}${st.hold && actor.role !== OWNER && st.hold.by !== actor.label ? `, behind hold by ${st.hold.by}: ${st.hold.reason}` : ""})`;
+        : op.state === "waiting"
+          ? "waiting for a slot; nothing is stopped until it is free,"
+          : `queued (#${pos}${st.hold && actor.role !== OWNER && st.hold.by !== actor.label ? `, behind hold by ${st.hold.by}: ${st.hold.reason}` : ""})`;
     const tgt = target(op);
     return {
       op,
@@ -418,7 +436,7 @@ export class Environments {
 
   private pump(): void {
     for (const [name, st] of this.states) {
-      if (st.queue.some((o) => o.state === "running")) continue;
+      if (st.queue.some((o) => o.state === "running" || o.state === "waiting")) continue;
       const cd = this.copies().find((c) => c.name === name);
       if (!cd) continue;
       const op = st.queue.find((o) => o.state === "queued" && !this.blocked(st, o));
@@ -426,20 +444,114 @@ export class Environments {
     }
   }
 
+  private requeue(op: EnvOp): void {
+    op.state = "queued";
+    op.progress = undefined;
+  }
+
+  /** Takes the op's locks, then runs it: until they are granted the copy keeps serving what it served. */
   private async runOp(cd: CopyDef, op: EnvOp): Promise<void> {
+    let release: (() => void) | undefined;
+    try {
+      const locks = this.locksOf(cd, op);
+      if (locks.length > 0) {
+        op.state = "waiting";
+        if (this.inLine.has(op.id)) {
+          op.progress = this.inLine.get(op.id);
+          this.touch();
+          return;
+        }
+        release = await this.takeLocks(cd, op, locks);
+        if (!release) return;
+      }
+    } catch (e) {
+      const src = this.srcOf(op.copy);
+      const serving = cd.env.serviceOrder.some((n) => this.active(cd, n)) ? `; ${op.copy} still serves ${src.label} @ ${src.commit}` : "";
+      this.finish(op, false, `${this.head(op)}: FAILED — ${e instanceof Error ? e.message : String(e)}${serving}`);
+      return;
+    }
     op.state = "running";
     op.startedAt = this.deps.now().toISOString();
+    op.progress = undefined;
     this.touch();
     const t0 = Date.now();
+    let ok = true;
+    let text: string;
     try {
       await this.execute(cd, op);
-      this.finish(op, true, this.okText(cd, op, Date.now() - t0));
+      text = this.okText(cd, op, Date.now() - t0);
     } catch (e) {
+      ok = false;
       const logFile = e instanceof OpFailure ? e.logFile : undefined;
       const detail = e instanceof Error ? e.message : String(e);
       const lines = logFile ? tail(logFile, 40) : "";
-      this.finish(op, false, `${this.head(op)}: FAILED — ${detail}${lines ? `\n${lines}` : ""}`);
+      text = `${this.head(op)}: FAILED — ${detail}${lines ? `\n${lines}` : ""}`;
+    } finally {
+      release?.();
     }
+    this.finish(op, ok, text);
+  }
+
+  /** Waits in line for `locks`; undefined when the op may not run now (a hold, or it came to need more locks). */
+  private async takeLocks(cd: CopyDef, op: EnvOp, locks: string[]): Promise<(() => void) | undefined> {
+    this.inLine.set(op.id, undefined);
+    let release: () => void;
+    try {
+      const tgt = target(op);
+      release = await acquire(
+        specsFor(this.deps.config()!, this.deps.root, locks),
+        { label: `env ${cd.name} (${op.requesters[0].label})`, command: `${op.action}${tgt ? ` ${tgt}` : ""} from ${op.from}`, root: this.deps.root },
+        {
+          waitMs: this.lockWaitMs,
+          onWait: (text) => {
+            this.inLine.set(op.id, text);
+            op.progress = text;
+            this.touch();
+          },
+          held: new Set(),
+        },
+      );
+    } catch (e) {
+      if (op.state !== "waiting") return undefined;
+      throw e;
+    } finally {
+      this.inLine.delete(op.id);
+    }
+    const mine = op.state === "waiting" && this.findLive(op.id) !== undefined;
+    if (mine && this.locksOf(cd, op).every((name) => locks.includes(name))) return release;
+    release();
+    if (mine) {
+      this.requeue(op);
+      this.pump();
+    }
+    return undefined;
+  }
+
+  private active(cd: CopyDef, service: string): boolean {
+    return ["running", "starting"].includes(this.svc(cd.name, service).phase);
+  }
+
+  /** Resources the op needs as the copy stands now: the locks of its tasks and of the services it will start. */
+  private locksOf(cd: CopyDef, op: EnvOp): string[] {
+    const { env } = cd;
+    if (op.action === "stop") return [];
+    const active = env.serviceOrder.filter((n) => this.active(cd, n));
+    const source = this.state(cd.name).source;
+    const switching = active.length > 0 && source !== undefined && source.label !== op.from;
+    const missing = (names: string[]) => names.filter((n) => switching || this.svc(cd.name, n).phase !== "running");
+    const deps = op.service ? this.closure(env, op.service, "deps") : env.serviceOrder;
+    const locks: (string | undefined)[] = [];
+    let starts: string[];
+    if (op.action === "run") {
+      const { name, services } = env.tasks.get(op.task!)!;
+      for (const n of this.taskOrder(env, name)) locks.push(env.tasks.get(n)!.lock);
+      starts = services === "start" ? missing(env.serviceOrder) : services === "restart" ? active : [];
+    } else {
+      starts = missing(deps);
+      if (op.action === "restart") starts.push(...(op.service ? this.closure(env, op.service, "dependents") : env.serviceOrder));
+    }
+    for (const n of starts) locks.push(env.services.get(n)!.startLock);
+    return [...new Set(locks.filter((name) => name !== undefined))];
   }
 
   private head(op: EnvOp): string {
@@ -449,10 +561,12 @@ export class Environments {
 
   private okText(cd: CopyDef, op: EnvOp, ms: number): string {
     if (op.action === "stop") return `${this.head(op)}: STOPPED`;
-    if (op.action === "run") return `${this.head(op)}: DONE (exit 0, ${fmtDuration(ms)})`;
+    const waitedMs = Date.parse(op.startedAt!) - Date.parse(op.queuedAt);
+    const waited = waitedMs >= 1000 ? `, waited ${fmtDuration(waitedMs)}` : "";
+    if (op.action === "run") return `${this.head(op)}: DONE (exit 0, ${fmtDuration(ms)}${waited})`;
     const src = this.srcOf(op.copy);
     const url = cd.env.url ? expand(cd.env.url, this.vars(cd, src.checkout)) : cd.name;
-    return `${this.head(op)}: READY — ${url} serves ${src.label} @ ${src.commit}${src.dirty ? "+dirty" : ""} (${fmtDuration(ms)})`;
+    return `${this.head(op)}: READY — ${url} serves ${src.label} @ ${src.commit}${src.dirty ? "+dirty" : ""} (started in ${fmtDuration(ms)}${waited})`;
   }
 
   /** Ends an op: records it, tells the requesters, and lets the next queued op run. */
@@ -508,15 +622,14 @@ export class Environments {
 
   private async startAll(cd: CopyDef, op: EnvOp, source: EnvSource, names: string[]): Promise<void> {
     const st = this.state(cd.name);
-    const active = (n: string) => ["running", "starting"].includes(this.svc(cd.name, n).phase);
-    if (st.source && st.source.checkout !== source.checkout && cd.env.serviceOrder.some(active)) {
+    if (st.source && st.source.checkout !== source.checkout && cd.env.serviceOrder.some((n) => this.active(cd, n))) {
       for (const n of [...cd.env.serviceOrder].reverse()) await this.stopService(cd, n);
     }
     const todo = names.filter((n) => this.svc(cd.name, n).phase !== "running");
     if (todo.length === 0) return;
     st.source = source;
     this.touch();
-    for (const n of todo) await this.startService(cd, n, source, op);
+    for (const n of todo) await this.startService(cd, n, source);
   }
 
   /** Service names in start order: `deps` = the service and its transitive dependencies, `dependents` = it and what needs it. */
@@ -535,60 +648,46 @@ export class Environments {
     return env.serviceOrder.filter((n) => set.has(n));
   }
 
-  private async executeTask(cd: CopyDef, op: EnvOp, source: EnvSource): Promise<void> {
-    const env = cd.env;
-    const task = env.tasks.get(op.task!)!;
+  /** The task after the tasks it depends on. */
+  private taskOrder(env: EnvDef, task: string): string[] {
     const order: string[] = [];
     const visit = (n: string) => {
       if (order.includes(n)) return;
       for (const d of env.tasks.get(n)!.dependsOn) visit(d);
       order.push(n);
     };
-    visit(task.name);
+    visit(task);
+    return order;
+  }
+
+  private async executeTask(cd: CopyDef, op: EnvOp, source: EnvSource): Promise<void> {
+    const env = cd.env;
+    const task = env.tasks.get(op.task!)!;
     let remembered: string[] = [];
     if (task.services === "stop" || task.services === "restart") {
-      remembered = env.serviceOrder.filter((n) => ["running", "starting"].includes(this.svc(cd.name, n).phase));
+      remembered = env.serviceOrder.filter((n) => this.active(cd, n));
       for (const n of [...env.serviceOrder].reverse()) await this.stopService(cd, n);
     }
     if (task.services === "start") await this.startAll(cd, op, source, env.serviceOrder);
-    const config = this.deps.config()!;
-    for (const name of order) {
+    for (const name of this.taskOrder(env, task.name)) {
       const t = env.tasks.get(name)!;
       const log = this.taskLog(cd.name, name);
       writeFileSync(log, "");
-      let release: (() => void) | undefined;
-      if (t.lock) {
-        release = await acquire(
-          specsFor(config, this.deps.root, [t.lock]),
-          { label: `env ${cd.name}/${name} (${op.requesters[0].label})`, command: t.command, root: this.deps.root },
-          { waitMs: 2 * HOUR_MS, onWait: (text) => this.progress(op, text), held: new Set() },
-        );
-      }
-      try {
-        const vars = this.vars(cd, source.checkout);
-        const { code } = await runCommand(expand(t.command, vars), {
-          cwd: this.cmdCwd(cd, source),
-          env: this.cmdEnv(cd, source),
-          log,
-          timeoutMs: t.timeoutMs,
-        });
-        if (code === 124) throw new OpFailure(`task ${name} timed out after ${fmtDuration(t.timeoutMs)}`, log);
-        if (code !== 0) throw new OpFailure(`task ${name} exited ${code}`, log);
-      } finally {
-        release?.();
-      }
+      const { code } = await runCommand(expand(t.command, this.vars(cd, source.checkout)), {
+        cwd: this.cmdCwd(cd, source),
+        env: this.cmdEnv(cd, source),
+        log,
+        timeoutMs: t.timeoutMs,
+      });
+      if (code === 124) throw new OpFailure(`task ${name} timed out after ${fmtDuration(t.timeoutMs)}`, log);
+      if (code !== 0) throw new OpFailure(`task ${name} exited ${code}`, log);
     }
     if (task.services === "restart" && remembered.length > 0) {
       const st = this.state(cd.name);
       st.source = source;
       this.touch();
-      for (const n of remembered) await this.startService(cd, n, source, op);
+      for (const n of remembered) await this.startService(cd, n, source);
     }
-  }
-
-  private progress(op: EnvOp, text: string): void {
-    op.progress = text;
-    this.deps.changed();
   }
 
   private async probe(cmd: string, cd: CopyDef, source: EnvSource): Promise<boolean> {
@@ -601,67 +700,55 @@ export class Environments {
     return code === 0;
   }
 
-  private async startService(cd: CopyDef, name: string, source: EnvSource, op: EnvOp): Promise<void> {
+  /** Spawns the service and waits until it is ready; the op holds its `startLock` already. */
+  private async startService(cd: CopyDef, name: string, source: EnvSource): Promise<void> {
     const def = cd.env.services.get(name)!;
-    const vars = this.vars(cd, source.checkout);
     const log = this.serviceLog(cd.name, name);
-    let release: (() => void) | undefined;
-    if (def.startLock) {
-      release = await acquire(
-        specsFor(this.deps.config()!, this.deps.root, [def.startLock]),
-        { label: `env ${cd.name}/${name} (${op.requesters[0].label})`, command: def.start, root: this.deps.root },
-        { waitMs: 2 * HOUR_MS, onWait: (text) => this.progress(op, text), held: new Set() },
-      );
-    }
-    try {
-      if (existsSync(log)) renameSync(log, `${log}.1`);
-      const since = this.deps.now().toISOString();
-      const fail = (detail: string, exitCode?: number): OpFailure => {
-        this.setSvc(cd.name, name, { phase: "failed", since: this.deps.now().toISOString(), exitCode, detail });
-        return new OpFailure(`${name} ${detail}`, log);
-      };
-      const cwd = this.cmdCwd(cd, source);
-      const env = this.cmdEnv(cd, source);
-      const start = expand(def.start, vars);
-      let pid: number | undefined;
-      if (def.detached) {
-        this.setSvc(cd.name, name, { phase: "starting", since });
-        const { code } = await runCommand(start, { cwd, env, log, timeoutMs: def.readyTimeoutMs });
-        if (code !== 0) throw fail(`start exited ${code}`, code);
-      } else {
-        const spawned = spawnGroup(start, { cwd, env, log });
-        pid = spawned.pid;
-        this.setSvc(cd.name, name, { phase: "starting", pid, since });
-        void spawned.exited.then((code) => {
-          this.exits.set(spawned.pid, code);
-          try {
-            this.onExit(cd, name, spawned.pid, code);
-          } catch {
-            // the exit watch must never reject
-          }
-        });
-      }
-      const probeCmd = def.ready ?? (def.detached ? def.check : undefined);
-      if (probeCmd) {
-        const deadline = Date.now() + def.readyTimeoutMs;
-        for (;;) {
-          const exited = pid !== undefined ? this.exits.get(pid) : undefined;
-          if (exited !== undefined) throw fail(`exited ${exited} before ready`, exited);
-          const ok = await this.probe(probeCmd, cd, source);
-          const exitedNow = pid !== undefined ? this.exits.get(pid) : undefined;
-          if (exitedNow !== undefined) throw fail(`exited ${exitedNow} before ready`, exitedNow);
-          if (ok) break;
-          if (Date.now() >= deadline) {
-            if (pid !== undefined) killGroup(pid, "SIGKILL");
-            throw fail(`not ready after ${fmtDuration(def.readyTimeoutMs)}`);
-          }
-          await sleep(this.pollMs);
+    if (existsSync(log)) renameSync(log, `${log}.1`);
+    const since = this.deps.now().toISOString();
+    const fail = (detail: string, exitCode?: number): OpFailure => {
+      this.setSvc(cd.name, name, { phase: "failed", since: this.deps.now().toISOString(), exitCode, detail });
+      return new OpFailure(`${name} ${detail}`, log);
+    };
+    const cwd = this.cmdCwd(cd, source);
+    const env = this.cmdEnv(cd, source);
+    const start = expand(def.start, this.vars(cd, source.checkout));
+    let pid: number | undefined;
+    if (def.detached) {
+      this.setSvc(cd.name, name, { phase: "starting", since });
+      const { code } = await runCommand(start, { cwd, env, log, timeoutMs: def.readyTimeoutMs });
+      if (code !== 0) throw fail(`start exited ${code}`, code);
+    } else {
+      const spawned = spawnGroup(start, { cwd, env, log });
+      pid = spawned.pid;
+      this.setSvc(cd.name, name, { phase: "starting", pid, since });
+      void spawned.exited.then((code) => {
+        this.exits.set(spawned.pid, code);
+        try {
+          this.onExit(cd, name, spawned.pid, code);
+        } catch {
+          // the exit watch must never reject
         }
-      }
-      this.setSvc(cd.name, name, { phase: "running", pid, since: this.deps.now().toISOString() });
-    } finally {
-      release?.();
+      });
     }
+    const probeCmd = def.ready ?? (def.detached ? def.check : undefined);
+    if (probeCmd) {
+      const deadline = Date.now() + def.readyTimeoutMs;
+      for (;;) {
+        const exited = pid !== undefined ? this.exits.get(pid) : undefined;
+        if (exited !== undefined) throw fail(`exited ${exited} before ready`, exited);
+        const ok = await this.probe(probeCmd, cd, source);
+        const exitedNow = pid !== undefined ? this.exits.get(pid) : undefined;
+        if (exitedNow !== undefined) throw fail(`exited ${exitedNow} before ready`, exitedNow);
+        if (ok) break;
+        if (Date.now() >= deadline) {
+          if (pid !== undefined) killGroup(pid, "SIGKILL");
+          throw fail(`not ready after ${fmtDuration(def.readyTimeoutMs)}`);
+        }
+        await sleep(this.pollMs);
+      }
+    }
+    this.setSvc(cd.name, name, { phase: "running", pid, since: this.deps.now().toISOString() });
   }
 
   private async stopService(cd: CopyDef, name: string): Promise<void> {

@@ -69,8 +69,10 @@ export interface EnvOp {
   /** Requesters that got the result inline (wait) and get no message. */
   waited: string[];
   reason?: string;
-  state: "queued" | "running" | "done" | "failed";
+  /** `waiting`: first in the queue, but its locks are not free yet; the copy is still untouched. */
+  state: "queued" | "waiting" | "running" | "done" | "failed";
   queuedAt: string;
+  /** When it got its locks and began to change the copy. */
   startedAt?: string;
   endedAt?: string;
   result?: string;

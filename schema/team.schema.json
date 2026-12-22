@@ -677,7 +677,7 @@
                   }
                 },
                 "startLock": {
-                  "description": "Resource held from spawn until ready or failed.",
+                  "description": "Resource an operation that starts the service takes before it stops anything, and holds until it ends.",
                   "type": "string"
                 }
               },

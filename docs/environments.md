@@ -32,7 +32,7 @@ Service:
 | `detached` | `start` daemonizes and exits 0; requires `check` and `stop` |
 | `check` | liveness probe for detached services, run every 30 s; non-zero = unexpected exit |
 | `dependsOn` | service names; started first, stopped last |
-| `startLock` | resource held from spawn until ready or failed |
+| `startLock` | resource an operation that starts the service takes before it stops anything, and holds until it ends |
 
 Task:
 
@@ -42,7 +42,7 @@ Task:
 | `command` | shell command |
 | `dependsOn` | task names, run first; the first failure stops the run |
 | `services` | `"keep"` (default) \| `"stop"` (stop all services first) \| `"restart"` (stop first, start the same services again after success) \| `"start"` (start the services from the requester's checkout first, switching the copy when it serves another; running the task then needs `start` access too) |
-| `lock` | resource held while the command runs |
+| `lock` | resource taken before the services are stopped, held until the run ends |
 | `timeout` | `"<n>s\|m\|h"`, default `"1h"` |
 
 Config errors (unknown `dependsOn`, cycles, `detached` without `check`/`stop`, unknown resources or roles,
@@ -68,8 +68,13 @@ stops the services first.
 
 - The actor's checkout is its worktree slot when its role has a worktree, else `main`.
 - `team_env_action` `from` picks the checkout to serve; default: the actor's own.
-- One op runs per copy at a time; the rest queue. Queued `start`/`restart` ops of the same service and `from` merge
-  (one run, every requester gets the result).
+- One op runs per copy at a time; the rest queue. Queued and waiting `start`/`restart` ops of the same service and
+  `from` merge (one run, every requester gets the result).
+- An op first takes every lock it needs (`startLock` of the services it starts, `lock` of its tasks), once, and only
+  then stops or starts anything. Until then it is `waiting`: the copy keeps serving its old checkout, and `team_env`
+  says `still serving <checkout>@<commit>`. After 2 hours it gives up and fails, with the copy as it was.
+- A hold placed while another role's op is waiting puts that op back in the queue; it keeps its place in line for the
+  lock. The commit it serves is read when it gets the locks.
 - `hold` blocks other roles' changes: they queue until `release`, the hold expires (`holdMinutes`), or the holder's
   session is gone for 2 minutes. Re-holding extends. Only the holder or the owner releases. The owner is never blocked.
 - A service that exits while `running` becomes `failed`; the owner is notified, and the holder gets an `[env]` message
@@ -92,12 +97,14 @@ omitted when only one environment exists.
 Delivered to every requester that did not `wait`:
 
 ```
-[env] dev restart for implementer#2: READY — http://localhost:8787 serves implementer#2 @ a1b2c3d (+dirty) (41s)
+[env] dev restart for implementer#2: READY — http://localhost:8787 serves implementer#2 @ a1b2c3d+dirty (started in 3m35s, waited 21m02s)
 [env] dev stop for qa: STOPPED
 [env] dev run reset for qa: DONE (exit 0, 3m12s)
 [env] dev restart for qa: FAILED — exited 1 before ready
 <last 40 lines of the failing log>
 ```
+
+`waited` is the time from the request until the op had its locks (queue, hold and lock); under a second it is left out.
 
 Logs live in `<stateDir>/env/<copy>/<service>.log` (the previous run in `.log.1`) and `task-<name>.log`.
 
@@ -115,7 +122,8 @@ omp-team env release <copy>
 Run as the owner, waiting up to 600 s; exit 1 on `FAILED`.
 
 Hub restart: running services keep running and are re-adopted; a service that was still starting is killed and
-marked `failed`; a running op fails with `hub restarted during this op; check team_env and retry`; queued ops stay queued.
+marked `failed`; a running op fails with `hub restarted during this op; check team_env and retry`; queued ops
+stay queued, and waiting ones ask for their locks again.
 
 ## `worktrees` and `roles.<r>.worktree`
 
