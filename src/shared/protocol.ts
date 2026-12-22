@@ -90,6 +90,14 @@ export interface PollResponse {
 
 export type SessionControl = "stop" | "interrupt";
 
+/** `retrying`: omp waits to repeat a failed model request (a rate limit), until about `until`. `error`: the turn ended on it. */
+export interface SessionProblem {
+  kind: "retrying" | "error";
+  text: string;
+  /** ISO. */
+  until?: string;
+}
+
 export interface Health {
   version: string;
   root: string;
@@ -137,6 +145,7 @@ export interface WhoEntry {
   /** The model (`provider/id`) and thinking level the session last reported. */
   model?: string;
   effort?: string;
+  problem?: SessionProblem;
 }
 
 export interface WhoResponse {

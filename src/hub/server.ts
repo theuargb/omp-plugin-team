@@ -5,10 +5,11 @@
 import { join } from "node:path";
 import { ENV_ACTIONS, type EnvAction, type EnvRequest } from "../env/types.ts";
 import { CONFIG_FILE } from "../shared/paths.ts";
-import { CONFIG_HEADER, ROOT_HEADER } from "../shared/protocol.ts";
+import { CONFIG_HEADER, ROOT_HEADER, type SessionProblem } from "../shared/protocol.ts";
 import type { Daemon } from "./daemon.ts";
 import { HttpError } from "./errors.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
+import { sources } from "./sources.ts";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
@@ -50,6 +51,15 @@ function envRequest(b: Record<string, unknown>): EnvRequest {
   if (typeof action !== "string" || !ENV_ACTIONS.includes(action as EnvAction)) throw new HttpError(400, `team: action must be one of ${ENV_ACTIONS.join(", ")}`);
   return { env: optStr(b.env), action: action as EnvAction, service: optStr(b.service), task: optStr(b.task), from: optStr(b.from), reason: optStr(b.reason) };
 }
+
+function sessionProblem(v: unknown): SessionProblem | undefined {
+  const p = optRecord(v, "problem");
+  if (!p) return undefined;
+  if (p.kind !== "retrying" && p.kind !== "error") throw new HttpError(400, "team: problem.kind must be retrying or error");
+  return { kind: p.kind, text: str(p.text, "problem.text"), until: optStr(p.until) };
+}
+
+const optNumber = (v: string | null): number | undefined => (v !== null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : undefined);
 
 const envWait = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
@@ -136,6 +146,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
       const b = await body(req);
       if (typeof b.busy === "boolean") hub.setBusy(sessionKey, b.busy);
       if ("model" in b || "effort" in b) hub.setSessionModel(sessionKey, optStr(b.model), optStr(b.effort));
+      if ("problem" in b) hub.setProblem(sessionKey, sessionProblem(b.problem));
       return json({ ok: true });
     }
     if (method === "GET" && parts[2] === "poll") {
@@ -194,7 +205,7 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
   }
   if (method === "POST" && url.pathname === "/send") {
     const b = await body(req);
-    return json(hub.send(hub.actorOf(optStr(b.key)), { to: str(b.to, "to"), verb: optStr(b.verb), text: typeof b.text === "string" ? b.text : "", card: optStr(b.card) }));
+    return json(hub.send(hub.actorOf(optStr(b.key)), { to: [str(b.to, "to")], verb: optStr(b.verb), text: typeof b.text === "string" ? b.text : "", card: optStr(b.card) }));
   }
   if (method === "GET" && parts[0] === "roles" && parts[2] === "contract") {
     return new Response(hub.contractFor(parts[1] ?? "", Number(url.searchParams.get("instance") ?? 1)), { headers: { "content-type": "text/markdown" } });
@@ -276,8 +287,18 @@ export async function handleBoardRequest(daemon: Daemon, req: Request, page: (pa
 async function handleProjectApi(hub: Hub, req: Request, url: URL, parts: string[]): Promise<Response> {
   const method = req.method;
   if (method === "GET" && parts[0] === "board") return json(await hub.board());
+  if (method === "GET" && parts.length === 1 && parts[0] === "sources") {
+    const origin = req.headers.get("origin");
+    const site = req.headers.get("sec-fetch-site");
+    if ((origin && origin !== url.origin) || (site && site !== "same-origin" && site !== "none")) throw new HttpError(403, "Same origin only");
+    return json(await sources(hub.root, url.searchParams));
+  }
   if (method === "POST" && parts.length === 3 && parts[0] === "asks" && parts[2] === "answer") {
     return json(await hub.answerAsk(parts[1], await body(req)));
+  }
+  if (method === "GET" && parts[0] === "chat") {
+    const q = url.searchParams;
+    return json(await hub.chat.page({ limit: optNumber(q.get("limit")) ?? 40, before: optNumber(q.get("before")), since: optNumber(q.get("since")) }));
   }
   if (method === "GET" && parts[0] === "activity") return json({ items: hub.activity(Number(url.searchParams.get("limit") ?? 200)) });
   if (method === "GET" && parts[0] === "cards" && parts[1] && parts[2] === "history") {
@@ -313,6 +334,14 @@ async function handleProjectApi(hub: Hub, req: Request, url: URL, parts: string[
   }
   if (method === "POST" && parts[0] === "sessions" && parts[1] === "start-all") return json(await hub.startAll());
   if (method === "POST" && parts[0] === "sessions" && parts[1] === "stop-all") return json(hub.stopAll());
+  if (method === "POST" && parts[0] === "sessions" && parts[1] === "pause-all") return json(hub.pauseAll());
+  if (method === "POST" && parts[0] === "sessions" && parts[1] === "play-all") return json(await hub.playAll());
+  if (method === "POST" && parts[0] === "sessions" && (parts[1] === "pause" || parts[1] === "play")) {
+    const b = await body(req);
+    const role = str(b.role, "role");
+    const instance = optInstance(b.instance) ?? 1;
+    return json(parts[1] === "play" ? await hub.play(role, instance) : hub.pause(role, instance));
+  }
   if (method === "POST" && parts[0] === "sessions" && (parts[1] === "stop" || parts[1] === "interrupt" || parts[1] === "restart")) {
     const b = await body(req);
     const role = str(b.role, "role");
@@ -336,7 +365,7 @@ async function handleProjectApi(hub: Hub, req: Request, url: URL, parts: string[
   }
   if (method === "POST" && parts[0] === "send") {
     const b = await body(req);
-    return json(hub.send(OWNER_ACTOR, { to: str(b.to, "to"), verb: optStr(b.verb), text: typeof b.text === "string" ? b.text : "", card: optStr(b.card) }));
+    return json(hub.send(OWNER_ACTOR, { to: optStrings(b.to, "to") ?? [], text: str(b.text, "text"), card: optStr(b.card) }));
   }
   throw new HttpError(404, "not found");
 }

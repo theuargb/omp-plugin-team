@@ -92,23 +92,28 @@ function stampCurrent(config: CompiledConfig, root: string, slot: WorktreeSlot):
 
 /**
  * Creates the worktree when missing and runs `worktrees.setup` in it when its inputs changed since the last successful
- * run (under the slot's own lock plus `setupLock`). `ran` tells whether the setup ran.
+ * run. The first setup runs under the slot's own lock plus `setupLock`, re-runs under the slot's lock only: a session
+ * start must not queue behind other sessions' heavy commands. `ran` tells whether the setup ran.
  */
 export async function prepareWorktree(
   config: CompiledConfig,
   root: string,
   slot: WorktreeSlot,
-  opts: { onOutput?: (text: string) => void; waitMs?: number } = {},
+  opts: { onOutput?: (text: string) => void; onWait?: (resource: string) => void; onSetup?: () => void; waitMs?: number } = {},
 ): Promise<{ path: string; ran: boolean }> {
   ensureWorktree(config, root, slot);
   const setup = config.worktrees.setup;
   if (!setup || stampCurrent(config, root, slot)) return { path: slot.path, ran: false };
   const state = stateDir(root, config.stateDir);
   const specs: LockSpec[] = [{ resource: `worktree-${slot.name}`, dir: join(state, "locks"), capacity: 1 }];
-  if (config.worktrees.setupLock) specs.push(...specsFor(config, root, [config.worktrees.setupLock]));
+  // A stamp means setup succeeded here before.
+  if (config.worktrees.setupLock && !existsSync(stampFile(config, root, slot))) specs.push(...specsFor(config, root, [config.worktrees.setupLock]));
   const release = await acquire(specs, { label: `worktree ${slot.name}`, command: setup, root }, {
     waitMs: opts.waitMs ?? 2 * 3_600_000,
-    onWait: (text) => opts.onOutput?.(`${text}\n`),
+    onWait: (text, resource) => {
+      opts.onOutput?.(`${text}\n`);
+      opts.onWait?.(resource);
+    },
     held: new Set((process.env.OMP_TEAM_LOCKS ?? "").split(",").filter(Boolean)),
   });
   try {
@@ -117,6 +122,7 @@ export async function prepareWorktree(
     mkdirSync(files.worktrees, { recursive: true });
     const log = join(files.worktrees, `${slot.name}.setup.log`);
     const fd = openSync(log, "w");
+    opts.onSetup?.();
     const child = spawn("bash", ["-c", setup], {
       cwd: slot.path,
       stdio: ["ignore", "pipe", "pipe"],

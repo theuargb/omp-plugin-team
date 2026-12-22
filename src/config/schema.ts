@@ -205,7 +205,7 @@ export const configSchema = z
         base: z.string().min(1).optional().describe("Branch new `team/<slot>` branches start from. Default: the main checkout's current branch."),
         setup: z.string().min(1).optional().describe("Shell command run in a worktree after creation and whenever `setupWhen` files change."),
         setupWhen: z.array(z.string().min(1)).optional().describe("Worktree-relative files; `setup` re-runs when they or `setup` change."),
-        setupLock: z.string().optional().describe("Resource held while `setup` runs."),
+        setupLock: z.string().optional().describe("Resource held while the first `setup` of a worktree runs; re-runs do not queue for it."),
       })
       .strict()
       .optional()

@@ -8,13 +8,19 @@ export const NO_TMUX = "needs tmux on the hub's PATH";
 export const startSession = (project: string, role: string, instance: number, fresh: boolean) =>
   act(async () => (await projectApi<{ detail: string }>(project, "POST", "sessions/start", { role, instance, fresh })).detail);
 
-const control = (project: string, path: "stop" | "interrupt" | "restart", role: string, instance: number) =>
+const control = (project: string, path: "stop" | "restart", role: string, instance: number) =>
   act(async () => (await projectApi<{ detail: string }>(project, "POST", `sessions/${path}`, { role, instance })).detail);
 export const stopSession = (project: string, role: string, instance: number) => control(project, "stop", role, instance);
-export const interruptSession = (project: string, role: string, instance: number) => control(project, "interrupt", role, instance);
+// No success message: the crew list shows the state at once.
+const steer = (project: string, path: "pause" | "play", role: string, instance: number) =>
+  act(async () => void (await projectApi(project, "POST", `sessions/${path}`, { role, instance })));
+export const pauseSession = (project: string, role: string, instance: number) => steer(project, "pause", role, instance);
+export const playSession = (project: string, role: string, instance: number) => steer(project, "play", role, instance);
 export const restartSession = (project: string, role: string, instance: number) => control(project, "restart", role, instance);
-export const startAllSessions = (project: string) => act(async () => (await projectApi<{ detail: string }>(project, "POST", "sessions/start-all", {})).detail);
-export const stopAllSessions = (project: string) => act(async () => (await projectApi<{ detail: string }>(project, "POST", "sessions/stop-all", {})).detail);
+
+export type CrewAction = "start-all" | "stop-all" | "pause-all" | "play-all";
+export const crewAction = (project: string, action: CrewAction) =>
+  act(async () => (await projectApi<{ detail: string }>(project, "POST", `sessions/${action}`, {})).detail);
 
 export interface EnvActionBody {
   action: string;

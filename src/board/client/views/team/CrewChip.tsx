@@ -22,7 +22,7 @@ export function slotState(data: BoardData, slot: CrewSlot) {
   return slotStatus(slotInfo(data, slot));
 }
 
-export function CrewChip({ data, slot, selected, onOpen }: { data: BoardData; slot: CrewSlot; selected?: boolean; onOpen: (label: string) => void }) {
+export function CrewChip({ data, slot, onOpen }: { data: BoardData; slot: CrewSlot; onOpen: (label: string) => void }) {
   useNow();
   const info = slotInfo(data, slot);
   const mail = freshMail(data, slot, Date.now());
@@ -38,7 +38,6 @@ export function CrewChip({ data, slot, selected, onOpen }: { data: BoardData; sl
       className={cn(
         "nodrag nopan inline-flex max-w-full items-center gap-1 rounded-full border bg-background px-1.5 text-[11px] leading-5 hover:border-primary",
         state === "offline" && "opacity-60",
-        selected && "border-primary ring-1 ring-primary",
       )}
     >
       <span className="leading-none">{info.role?.emoji ?? "•"}</span>

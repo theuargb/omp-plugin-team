@@ -45,7 +45,7 @@ async function exercise(kind: typeof cases[number]) {
       local.resolve({ data: { answer: "local" } });
       await run;
     } else {
-      hub.send(OWNER_ACTOR, { to: "review", text: "open a question" });
+      hub.send(OWNER_ACTOR, { to: ["review"], text: "open a question" });
       if (kind === "invalid") {
         await until(() => model.calls.length === 2 && !session.isStreaming);
         assert.equal(dialogs, 0);
@@ -77,7 +77,7 @@ async function exercise(kind: typeof cases[number]) {
         await submit(ask, { action: "submit", inputs: [{ kind: "text", text: "rebound" }] });
       } else {
         if (kind === "local") {
-          hub.send(OWNER_ACTOR, { to: "review", text: "aside while waiting" });
+          hub.send(OWNER_ACTOR, { to: ["review"], text: "aside while waiting" });
           await until(() => !hub.inbox.all().length);
           assert.equal((await hub.board()).asks[0].id, ask.id);
           assert.equal(dismissed, false);

@@ -1,18 +1,18 @@
-// Top navigation: one page per view, grouped (work · team · operations · configuration), with per-page counts.
+// Top navigation: one page per view, grouped (work · team · operations), with per-page counts.
 import {
   Building2Icon,
   ClockIcon,
-  FileTextIcon,
+  FolderCodeIcon,
   FlaskConicalIcon,
   KanbanIcon,
   ListTodoIcon,
-  ScrollTextIcon,
   ServerIcon,
   UsersIcon,
+  WaypointsIcon,
 } from "lucide-react";
 import type { BoardData } from "../api.ts";
 
-export type NavPath = "/cards" | "/board" | "/team" | "/town" | "/envs" | "/schedules" | "/prompts" | "/contracts" | "/reports";
+export type NavPath = "/cards" | "/board" | "/workflow" | "/sources" | "/team" | "/town" | "/envs" | "/schedules" | "/reports";
 
 export interface NavItem {
   to: NavPath;
@@ -25,7 +25,7 @@ export interface NavItem {
   disabled?: boolean;
 }
 
-export const PROJECT_ONLY: NavPath[] = ["/board", "/envs", "/schedules", "/prompts", "/contracts", "/reports"];
+export const PROJECT_ONLY: NavPath[] = ["/board", "/workflow", "/sources", "/envs", "/schedules", "/reports"];
 
 export function navGroups(boards: BoardData[], all: boolean): NavItem[][] {
   const sum = (f: (d: BoardData) => number) => boards.reduce((n, d) => n + f(d), 0);
@@ -38,6 +38,8 @@ export function navGroups(boards: BoardData[], all: boolean): NavItem[][] {
     [
       { to: "/cards", label: "Cards", icon: ListTodoIcon, count: pings, tone: "warn" },
       { to: "/board", label: "Board", icon: KanbanIcon },
+      { to: "/workflow", label: "Workflow", icon: WaypointsIcon },
+      { to: "/sources", label: "Sources", icon: FolderCodeIcon },
     ],
     [
       { to: "/team", label: "Team", icon: UsersIcon, count: sessions },
@@ -46,10 +48,6 @@ export function navGroups(boards: BoardData[], all: boolean): NavItem[][] {
     [
       { to: "/envs", label: "Environments", icon: ServerIcon, count: failed, tone: "fail" },
       { to: "/schedules", label: "Schedules", icon: ClockIcon, count: running },
-    ],
-    [
-      { to: "/prompts", label: "Prompts", icon: FileTextIcon },
-      { to: "/contracts", label: "Contracts", icon: ScrollTextIcon },
       ...(reports ? [{ to: "/reports", label: "Reports", icon: FlaskConicalIcon } as const] : []),
     ],
   ];

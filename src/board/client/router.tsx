@@ -7,12 +7,8 @@ import { AppShell } from "./shell/AppShell.tsx";
 import {
   cardsDefaults,
   cardsSearch,
-  contractsDefaults,
-  contractsSearch,
   envsDefaults,
   envsSearch,
-  promptsDefaults,
-  promptsSearch,
   teamDefaults,
   teamPageDefaults,
   teamPageSearch,
@@ -20,15 +16,15 @@ import {
 } from "./search.ts";
 import { AllCards } from "./views/cards/AllCards.tsx";
 import { BoardPage, CardsPage } from "./views/cards/CardsView.tsx";
-import { ContractsView } from "./views/contracts/ContractsView.tsx";
 import { EnvsView } from "./views/envs/EnvsView.tsx";
-import { PromptsView } from "./views/prompts/PromptsView.tsx";
 import { ReportsView } from "./views/reports/ReportsView.tsx";
 import { SchedulesView } from "./views/schedules/SchedulesView.tsx";
+import { SourcesView } from "./views/sources/SourcesView.tsx";
 import { AllTeam } from "./views/team/AllTeam.tsx";
 import { AllTowns } from "./views/team/AllTowns.tsx";
 import { TeamView } from "./views/team/TeamView.tsx";
 import { TownView } from "./views/team/TownView.tsx";
+import { WorkflowView } from "./views/workflow/WorkflowView.tsx";
 
 const Nothing = () => null;
 
@@ -55,7 +51,7 @@ const indexRoute = createRoute({
   },
 });
 
-// Cards, Board and Team share the card filters; Team and Town share the crew slot search.
+// Cards, Board and Workflow share the card filters; Team and Town share the crew slot search.
 const cardsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/cards",
@@ -72,6 +68,21 @@ const boardRoute = createRoute({
   component: BoardPage,
 });
 const boardCardRoute = createRoute({ getParentRoute: () => boardRoute, path: "$cardId", component: Nothing });
+
+const workflowRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workflow",
+  validateSearch: cardsSearch,
+  search: { middlewares: [stripSearchParams(cardsDefaults)] },
+  component: WorkflowView,
+});
+
+const sourcesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/sources",
+  validateSearch: z.object({ file: z.string().optional().catch(undefined) }),
+  component: SourcesView,
+});
 
 const teamRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -106,23 +117,6 @@ const schedulesRoute = createRoute({
 });
 const scheduleRoute = createRoute({ getParentRoute: () => schedulesRoute, path: "$id", component: Nothing });
 
-const promptsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/prompts",
-  validateSearch: promptsSearch,
-  search: { middlewares: [stripSearchParams(promptsDefaults)] },
-  component: PromptsView,
-});
-
-const contractsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/contracts",
-  validateSearch: contractsSearch,
-  search: { middlewares: [stripSearchParams(contractsDefaults)] },
-  component: ContractsView,
-});
-const contractRoute = createRoute({ getParentRoute: () => contractsRoute, path: "$role", component: Nothing });
-
 const reportsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/reports", component: ReportsView });
 const reportRoute = createRoute({ getParentRoute: () => reportsRoute, path: "$id", component: Nothing });
 
@@ -130,12 +124,12 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   cardsRoute.addChildren([cardRoute]),
   boardRoute.addChildren([boardCardRoute]),
+  workflowRoute,
+  sourcesRoute,
   teamRoute.addChildren([roleRoute]),
   townRoute.addChildren([townRoleRoute]),
   envsRoute.addChildren([copyRoute]),
   schedulesRoute.addChildren([scheduleRoute]),
-  promptsRoute,
-  contractsRoute.addChildren([contractRoute]),
   reportsRoute.addChildren([reportRoute]),
 ]);
 

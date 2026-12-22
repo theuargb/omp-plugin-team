@@ -129,7 +129,7 @@ Sessions of that role start in the worktree. Clients started inside a linked wor
 | `base` | branch new worktree branches start from; default the main checkout's current branch |
 | `setup` | shell command run in the worktree (env `OMP_TEAM_MAIN`, `OMP_TEAM_WORKTREE`, `OMP_TEAM_WORKTREE_NAME`); a script not yet on the base branch: `"$OMP_TEAM_MAIN"/path/to/script` |
 | `setupWhen` | worktree-relative files; `setup` re-runs when they or `setup` change |
-| `setupLock` | resource held while `setup` runs |
+| `setupLock` | resource held while the first `setup` of a worktree runs; re-runs do not queue for it |
 
 Setup runs on every session start and `omp-team worktree prepare` when needed; output in
 `<stateDir>/worktrees/<name>.setup.log`.

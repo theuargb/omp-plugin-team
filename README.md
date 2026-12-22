@@ -57,11 +57,14 @@ example:
 The director edits `.agents/team.jsonc` and the role prompts in `.agents/prompts/`. The hub loads the change
 immediately. All agents follow the new rules on their next turn. You do not restart them.
 
-**See the team at work.** The Team page shows your workflow as a live map. Each agent sits on the status of the
-card it works on. Arrows show the last card moves. Below the map, the Messages list shows each message and
-wake-up: who sent it, who it is for, and which session took it.
+**Talk to the team in one chat.** The Team page is a group chat of you and all agents. You see what each agent
+says, the messages between agents, and the files each one edited. Type `@` to choose who gets your message. Pause an
+agent to stop its work and keep its session open. Press Play to continue, also after an error or a rate limit.
 
-![The Team page: agents on the workflow map, and the live list of messages](docs/images/team.png)
+![The Team page: the crew, the group chat and the activity list](docs/images/team.png)
+
+The Workflow page shows your workflow as a live map. Each agent sits on the status of the card it works on. Arrows
+show the last card moves.
 
 The Town page shows the same team as an office. Each active board column is a room. A waiting card is a desk.
 Agents sit at the desk of their card, rest in the lounge when idle, and sleep when their session is not running.
@@ -110,13 +113,18 @@ You need [Bun](https://bun.sh) 1.4.4 or later and omp 19.5.1 or later.
 
 ## Additional features
 
-- **Board pages:** cards, kanban board, Team, Town, environments, schedules, prompts and contracts. Press ⌘K to go
-  to any card or page.
+- **Board pages:** cards, kanban board, Workflow, Team, Town, environments and schedules. Press ⌘K to go to any card
+  or page.
+- **Prompt and contract:** select an agent on the Team page to edit its prompt file or to read what its session is
+  told.
+- **Sources:** pick a project to browse its files read-only, including hidden and ignored folders. Open a text
+  file to see numbered lines, or share its board URL. Refresh to see disk changes. Symlinks aren't followed.
 - **Model per role:** set the model and the reasoning effort of each role on the board. Running sessions change at
   once.
 - **Waiting on you:** the bell lists questions from running roles and card pings. Click a question to answer
   in the role's Session tab, or answer in its terminal. Cancelling the question ends that turn.
-- **Session control:** start, interrupt, restart or stop a role's session from the board (Team page or ⌘K).
+- **Session control:** play, pause, restart or shut down a role's session from the board (Team page or ⌘K), or play
+  and pause all of them.
 - **Accounts:** the header's account button lists every omp account on the machine with its usage limits.
 - **Messages by role:** an agent sends a message to `review`, not to a process. If the role is not running, the
   message waits in its inbox.

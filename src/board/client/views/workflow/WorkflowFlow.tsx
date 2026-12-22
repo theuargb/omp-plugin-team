@@ -1,4 +1,4 @@
-// Team page: the workflow as a graph — a node per status (its shown card count, who its cards wait on, and the live
+// Workflow page: the statuses as a graph — a node per status (its shown card count, who its cards wait on, and the live
 // agents working a card there), an edge per (from, to) pair labelled with the roles allowed to make the move (animated
 // while a card just took it), and a lobby of the agents not on a card. Clicking a node opens Cards filtered to it.
 import "@xyflow/react/dist/style.css";
@@ -37,7 +37,7 @@ import { cn } from "@/lib/utils";
 import { useAutoFit } from "@/flow/useAutoFit.ts";
 import { useNow } from "@/shell/Time.tsx";
 import { type StatusShape, StatusIcon, useStatusShapes } from "../cards/icons.tsx";
-import { CrewChip, slotState } from "./CrewChip.tsx";
+import { CrewChip, slotState } from "../team/CrewChip.tsx";
 
 interface StatusData extends Record<string, unknown> {
   id: string;
@@ -64,7 +64,7 @@ type StatusNode = Node<StatusData, "status">;
 type PairEdge = Edge<PairData, "pair">;
 
 /** Node views read the board and the slot handlers from here (React Flow node data stays plain). */
-const CrewContext = createContext<{ data: BoardData; selected?: string; onOpenSlot: (label: string) => void } | null>(null);
+const CrewContext = createContext<{ data: BoardData; onOpenSlot: (label: string) => void } | null>(null);
 
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = NODE_H + 64;
@@ -105,7 +105,7 @@ function StatusNodeView({ data }: NodeProps<StatusNode>) {
       {data.agents.length > 0 && (
         <span className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5">
           {data.agents.slice(0, MAX_CHIPS).map((a) => (
-            <CrewChip key={a.label} data={crew.data} slot={a} selected={crew.selected === a.label} onOpen={crew.onOpenSlot} />
+            <CrewChip key={a.label} data={crew.data} slot={a} onOpen={crew.onOpenSlot} />
           ))}
           {data.agents.length > MAX_CHIPS && <span className="text-[11px] text-muted-foreground">+{data.agents.length - MAX_CHIPS}</span>}
         </span>
@@ -220,7 +220,6 @@ export function WorkflowFlow({
   roles,
   onPickStatus,
   onOpenSlot,
-  selected,
 }: {
   data: BoardData;
   cards: BoardCard[];
@@ -228,7 +227,6 @@ export function WorkflowFlow({
   roles: string[];
   onPickStatus: (status: string) => void;
   onOpenSlot: (label: string) => void;
-  selected?: string;
 }) {
   const now = useNow();
   const fit = useAutoFit<HTMLDivElement>();
@@ -373,7 +371,7 @@ export function WorkflowFlow({
         }),
     [pairs, roles, placed, moved], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const crew = useMemo(() => ({ data, selected, onOpenSlot }), [data, selected, onOpenSlot]);
+  const crew = useMemo(() => ({ data, onOpenSlot }), [data, onOpenSlot]);
 
   return (
     <CrewContext.Provider value={crew}>

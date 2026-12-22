@@ -74,10 +74,14 @@ async function startCommand(args: string[]): Promise<void> {
   const root = requireRoot();
   const client = new HubClient(root);
   await client.ensureHub();
-  const plan = await client.post<LaunchPlan>("/launch", { role, instance, fresh });
+  let plan = await client.post<LaunchPlan>("/launch", { role, instance, fresh });
   const config = loadConfig(root);
   const slot = worktreeSlot(config, root, role, plan.instance);
-  if (slot) await prepareVerbose(config, root, slot);
+  if (slot) {
+    await prepareVerbose(config, root, slot);
+    // The setup may have taken minutes: refuse when the slot was started elsewhere meanwhile.
+    plan = await client.post<LaunchPlan>("/launch", { role, instance: plan.instance, fresh });
+  }
   console.error(`omp-team: ${plan.label} ${plan.resumed ? "resumes" : "starts new"} session ${plan.sessionId}${plan.cwd === root ? "" : ` in ${plan.cwd}`}`);
   const own = rest.some((a) => a === "--model" || a.startsWith("--model="));
   const model = own ? [] : launchModelArgs(config.roles.get(role)?.model ?? null);

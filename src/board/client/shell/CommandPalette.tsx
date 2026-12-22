@@ -1,18 +1,18 @@
-// ⌘K: jump to any view or card, and run the owner's actions (start/stop sessions, env actions, schedules, theme).
+// ⌘K: jump to any view or card, and run the owner's actions (message, pause, play and restart agents, env actions, schedules, theme).
 import { useNavigate } from "@tanstack/react-router";
 import { LayersIcon } from "lucide-react";
 import { useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import {
   NO_TMUX,
+  crewAction,
   envAction,
-  interruptSession,
+  pauseSession,
+  playSession,
   restartSession,
   runSchedule,
   setNewCardOpen,
-  startAllSessions,
   startSession,
-  stopAllSessions,
   stopSession,
 } from "../actions.ts";
 import { useBoard } from "../api.ts";
@@ -137,70 +137,47 @@ function ProjectCommands({ run, setConfirm }: { run: (fn: () => unknown) => () =
                 ))}
               </CommandGroup>
               <CommandGroup heading="Team">
-                {data.crew
-                  .filter((slot) => !data.who.sessions.some((s) => s.role === slot.role && s.instance === slot.instance))
-                  .map((slot) => {
-                    const kept = data.roster.some((e) => e.role === slot.role && e.instance === slot.instance);
-                    const label = `${kept ? "Resume" : "Start"} ${slot.label}`;
+                {data.crew.flatMap((slot) => {
+                  const { role, instance, label } = slot;
+                  const live = data.who.sessions.some((s) => s.label === label);
+                  const kept = data.roster.some((e) => e.role === role && e.instance === instance);
+                  const item = (name: string, onSelect: () => void, needsTmux = false) => {
+                    const off = needsTmux && !data.tmux;
                     return (
-                      <CommandItem
-                        key={slot.label}
-                        value={label}
-                        disabled={!data.tmux}
-                        keywords={data.tmux ? undefined : [NO_TMUX]}
-                        onSelect={run(() => startSession(project, slot.role, slot.instance, false))}
-                      >
-                        {label}
-                        {!data.tmux && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
+                      <CommandItem key={name} value={name} disabled={off} onSelect={onSelect}>
+                        {name}
+                        {off && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
                       </CommandItem>
                     );
-                  })}
-                {data.who.sessions.length < data.crew.length && (
-                  <CommandItem value="Start all sessions" disabled={!data.tmux} keywords={data.tmux ? undefined : [NO_TMUX]} onSelect={run(() => startAllSessions(project))}>
-                    Start all sessions
-                    {!data.tmux && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
-                  </CommandItem>
-                )}
+                  };
+                  const pane = (tab: "prompt" | "contract") => run(() => navigate({ to: "/team/$role", params: { role }, search: { i: instance, tab } }));
+                  return [
+                    item(`Message ${label}`, run(() => navigate({ to: "/team", search: { to: label } }))),
+                    item(`Play ${label}`, run(() => playSession(project, role, instance)), !live),
+                    ...(slot.paused ? [] : [item(`Pause ${label}`, run(() => pauseSession(project, role, instance)))]),
+                    ...(live
+                      ? [
+                          item(`Restart ${label}`, run(() => restartSession(project, role, instance)), true),
+                          item(`Shut down ${label}`, () => setConfirm({ label: `Shut down ${label}`, run: () => void stopSession(project, role, instance) })),
+                        ]
+                      : slot.starting
+                        ? []
+                        : [item(`${kept ? "Resume" : "Start"} ${label} without a turn`, run(() => startSession(project, role, instance, false)), true)]),
+                    // The prompt belongs to the role, not to an instance.
+                    ...(instance === 1 ? [item(`Edit prompt of ${role}`, pane("prompt")), item(`Contract of ${role}`, pane("contract"))] : []),
+                  ];
+                })}
+                <CommandItem value="Play all agents" onSelect={run(() => crewAction(project, "play-all"))}>
+                  Play all agents
+                </CommandItem>
+                <CommandItem value="Pause all agents" onSelect={run(() => crewAction(project, "pause-all"))}>
+                  Pause all agents
+                </CommandItem>
                 {data.who.sessions.length > 0 && (
-                  <CommandItem value="Stop all sessions" onSelect={() => setConfirm({ label: "Stop all sessions", run: () => void stopAllSessions(project) })}>
-                    Stop all sessions…
+                  <CommandItem value="Shut down all sessions" onSelect={() => setConfirm({ label: "Shut down all sessions", run: () => void crewAction(project, "stop-all") })}>
+                    Shut down all sessions…
                   </CommandItem>
                 )}
-                {data.who.sessions.flatMap((s) => [
-                  <CommandItem
-                    key={`${s.label}-restart`}
-                    value={`Restart ${s.label}`}
-                    disabled={!data.tmux}
-                    keywords={data.tmux ? undefined : [NO_TMUX]}
-                    onSelect={run(() => restartSession(project, s.role, s.instance))}
-                  >
-                    Restart {s.label}
-                    {!data.tmux && <span className="ml-auto text-xs text-muted-foreground">{NO_TMUX}</span>}
-                  </CommandItem>,
-                  ...(s.busy
-                    ? [
-                        <CommandItem key={`${s.label}-interrupt`} value={`Interrupt ${s.label}`} onSelect={run(() => interruptSession(project, s.role, s.instance))}>
-                          Interrupt {s.label}
-                        </CommandItem>,
-                      ]
-                    : []),
-                  <CommandItem
-                    key={`${s.label}-stop`}
-                    value={`Stop ${s.label}`}
-                    onSelect={() => setConfirm({ label: `Stop ${s.label}`, run: () => void stopSession(project, s.role, s.instance) })}
-                  >
-                    Stop {s.label}…
-                  </CommandItem>,
-                ])}
-                {data.roles.map((r) => (
-                  <CommandItem
-                    key={r.name}
-                    value={`Message ${r.name}`}
-                    onSelect={run(() => navigate({ to: "/team/$role", params: { role: r.name }, search: { tab: "message" } }))}
-                  >
-                    Message {r.name}
-                  </CommandItem>
-                ))}
               </CommandGroup>
               {data.environments.length > 0 && (
                 <CommandGroup heading="Environments">

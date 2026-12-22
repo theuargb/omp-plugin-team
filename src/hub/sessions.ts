@@ -1,7 +1,7 @@
 // Live role sessions (memory only): leases on role instances, busy state, long-poll waiters.
 import { randomUUID } from "node:crypto";
 import type { CompiledConfig } from "../config/schema.ts";
-import type { RegisterRequest, SessionControl } from "../shared/protocol.ts";
+import type { RegisterRequest, SessionControl, SessionProblem } from "../shared/protocol.ts";
 import type { PendingAsk } from "./asks.ts";
 import { HttpError } from "./errors.ts";
 
@@ -20,6 +20,8 @@ export interface Session {
   /** Model (`provider/id`) and thinking level the session last reported. */
   model?: string;
   effort?: string;
+  /** What stopped or holds up its last turn. */
+  problem?: SessionProblem;
   /** Open long polls. */
   polls: number;
   /** Owner request the next poll delivers. */

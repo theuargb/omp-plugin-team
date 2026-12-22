@@ -8,7 +8,7 @@ test("idle team turns run native omp maintenance before inference and batch inbo
 test("hold polls leave work pending but service interrupts and model changes", async () => {
   const hub = new Hub(fixtureRoot(), { persist: false });
   const { key } = hub.register({ sessionId: "review", role: "review", pid: process.pid });
-  hub.send(OWNER_ACTOR, { to: "review", text: "later" });
+  hub.send(OWNER_ACTOR, { to: ["review"], text: "later" });
   hub.setBusy(key, true);
   expect((await hub.poll(key, 0, undefined, undefined, true)).deliveries).toEqual([]);
   expect((await hub.poll(key, 1000, undefined, "old", true)).deliveries).toEqual([]);

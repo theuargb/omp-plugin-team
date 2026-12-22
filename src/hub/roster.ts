@@ -1,5 +1,6 @@
 // Which omp session each role instance resumes (`omp-team start`, the board's Resume, scheduled runs). One omp
-// session belongs to one slot; the last session that bound a slot owns it.
+// session belongs to one slot; the last session that bound a slot owns it. The slot's earlier sessions are kept for
+// the team chat's history.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isoNow } from "../shared/time.ts";
 
@@ -12,7 +13,16 @@ export interface RosterEntry {
   cwd?: string;
 }
 
-type Stored = Record<string, { sessionId: string; at: string; cwd?: string }>;
+interface SlotSession {
+  sessionId: string;
+  at: string;
+  cwd?: string;
+}
+
+/** Without `sessionId` the slot only has history (its session was forgotten or moved to another slot). */
+type Stored = Record<string, Partial<SlotSession> & { previous?: SlotSession[] }>;
+
+const KEEP_PREVIOUS = 20;
 
 const slot = (role: string, instance: number) => `${role}#${instance}`;
 
@@ -31,7 +41,7 @@ export class Roster {
 
   get(role: string, instance: number): RosterEntry | undefined {
     const e = this.entries[slot(role, instance)];
-    return e ? { role, instance, sessionId: e.sessionId, at: e.at, cwd: e.cwd } : undefined;
+    return e?.sessionId && e.at ? { role, instance, sessionId: e.sessionId, at: e.at, cwd: e.cwd } : undefined;
   }
 
   set(role: string, instance: number, sessionId: string, cwd?: string): void {
@@ -39,13 +49,16 @@ export class Roster {
     let changed = false;
     for (const [k, e] of Object.entries(this.entries)) {
       if (k !== key && e.sessionId === sessionId) {
-        delete this.entries[k];
+        if (e.previous) this.entries[k] = { previous: e.previous };
+        else delete this.entries[k];
         changed = true;
       }
     }
     const entry = this.entries[key];
     if (entry?.sessionId !== sessionId || (cwd !== undefined && entry.cwd !== cwd)) {
-      this.entries[key] = { sessionId, at: entry?.sessionId === sessionId ? entry.at : isoNow(), ...(cwd !== undefined && { cwd }) };
+      const same = entry?.sessionId === sessionId;
+      const previous = same ? entry.previous : retired(entry)?.filter((s) => s.sessionId !== sessionId);
+      this.entries[key] = { sessionId, at: (same && entry.at) || isoNow(), ...(cwd !== undefined && { cwd }), ...(previous?.length && { previous }) };
       changed = true;
     }
     if (changed) this.save();
@@ -53,22 +66,39 @@ export class Roster {
 
   forget(role: string, instance: number): boolean {
     const key = slot(role, instance);
-    if (!(key in this.entries)) return false;
-    delete this.entries[key];
+    const entry = this.entries[key];
+    if (!entry?.sessionId) return false;
+    this.entries[key] = { previous: retired(entry) };
     this.save();
     return true;
   }
 
   all(): RosterEntry[] {
-    return Object.entries(this.entries)
-      .map(([key, e]) => {
-        const at = key.lastIndexOf("#");
-        return { role: key.slice(0, at), instance: Number(key.slice(at + 1)), sessionId: e.sessionId, at: e.at, cwd: e.cwd };
-      })
+    return this.slots()
+      .flatMap(({ role, instance }) => this.get(role, instance) ?? [])
       .sort((a, b) => a.role.localeCompare(b.role) || a.instance - b.instance);
+  }
+
+  /** Every session a slot ever ran, current and earlier. */
+  history(): { role: string; instance: number; sessionId: string; cwd?: string }[] {
+    return this.slots().flatMap(({ key, role, instance }) => (retired(this.entries[key]) ?? []).map(({ sessionId, cwd }) => ({ role, instance, sessionId, cwd })));
+  }
+
+  private slots(): { key: string; role: string; instance: number }[] {
+    return Object.keys(this.entries).map((key) => {
+      const at = key.lastIndexOf("#");
+      return { key, role: key.slice(0, at), instance: Number(key.slice(at + 1)) };
+    });
   }
 
   private save(): void {
     if (this.file) writeFileSync(this.file, JSON.stringify(this.entries, null, 1) + "\n");
   }
+}
+
+/** The slot's sessions once its current one is no longer current, oldest first. */
+function retired(entry: Stored[string] | undefined): SlotSession[] | undefined {
+  if (!entry?.sessionId || !entry.at) return entry?.previous;
+  const { sessionId, at, cwd } = entry;
+  return [...(entry.previous ?? []), { sessionId, at, ...(cwd !== undefined && { cwd }) }].slice(-KEEP_PREVIOUS);
 }

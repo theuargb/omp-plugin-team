@@ -166,4 +166,6 @@
   & pre { @apply my-2 overflow-auto rounded border bg-muted p-2; }
   & pre code { @apply bg-transparent p-0; }
   & blockquote { @apply border-l-2 pl-3 text-muted-foreground; }
+  & > :first-child { @apply mt-0; }
+  & > :last-child { @apply mb-0; }
 }

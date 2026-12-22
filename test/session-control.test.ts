@@ -141,7 +141,7 @@ describe("start all / stop all", () => {
     const { hub, key } = setup();
     const before = calls().length;
     const out = await hub.startAll();
-    expect(out.detail).toMatch(/^started \d+ of \d+ sessions in tmux session /);
+    expect(out.detail).toMatch(/^started \d+ of \d+ sessions/);
     const launched = calls().slice(before);
     expect(launched).toContain("OMP_TEAM_ROLE=director");
     expect(launched).not.toContain("OMP_TEAM_ROLE=qa ");

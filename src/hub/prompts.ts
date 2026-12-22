@@ -1,4 +1,4 @@
-// Role prompt files for the board's Prompts tab: every .agents/prompts/*.md plus each role's configured `prompt`.
+// Prompt files for the board's agent pane (Prompt tab): every .agents/prompts/*.md plus each role's configured `prompt`.
 // Saves are refused when the file changed on disk since the board read it.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -10,7 +10,10 @@ const PROMPTS_DIR = join(".agents", "prompts");
 export interface PromptFile {
   /** Root-relative path. */
   path: string;
+  /** Roles whose contract includes the file. */
   roles: string[];
+  /** The team's handbook, part of every contract. */
+  handbook: boolean;
   missing: boolean;
   bytes: number;
   mtime: number;
@@ -33,11 +36,12 @@ function rolesByPath(config: CompiledConfig, root: string): Map<string, string[]
   return out;
 }
 
-function entry(root: string, path: string, roles: string[]): PromptFile {
+function entry(config: CompiledConfig, root: string, path: string, roles: string[]): PromptFile {
   const abs = resolve(root, path);
-  if (!existsSync(abs)) return { path, roles, missing: true, bytes: 0, mtime: 0, text: "" };
+  const handbook = !!config.handbook && norm(root, config.handbook) === path;
+  if (!existsSync(abs)) return { path, roles, handbook, missing: true, bytes: 0, mtime: 0, text: "" };
   const info = statSync(abs);
-  return { path, roles, missing: false, bytes: info.size, mtime: Math.floor(info.mtimeMs), text: readFileSync(abs, "utf8") };
+  return { path, roles, handbook, missing: false, bytes: info.size, mtime: Math.floor(info.mtimeMs), text: readFileSync(abs, "utf8") };
 }
 
 export function listPrompts(config: CompiledConfig, root: string): PromptFile[] {
@@ -48,7 +52,7 @@ export function listPrompts(config: CompiledConfig, root: string): PromptFile[] 
   } catch {
     // no prompts dir
   }
-  return [...paths].sort().map((path) => entry(root, path, roles.get(path) ?? []));
+  return [...paths].sort().map((path) => entry(config, root, path, roles.get(path) ?? []));
 }
 
 /** `expectMtime` null = create a new file. */
@@ -68,5 +72,5 @@ export function savePrompt(config: CompiledConfig, root: string, path: string, t
     throw new HttpError(409, `team: ${rel} changed on disk since you opened it; reload`);
   }
   writeFileSync(abs, text);
-  return entry(root, rel, roles.get(rel) ?? []);
+  return entry(config, root, rel, roles.get(rel) ?? []);
 }

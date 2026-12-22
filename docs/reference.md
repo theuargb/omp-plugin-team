@@ -35,7 +35,7 @@ flowchart LR
 - **Worktrees**: `worktree: true` gives each role instance a persistent git worktree. See
   [environments.md](environments.md#worktrees-and-rolesrworktree).
 - **Board** for the owner: config-driven columns, drag to move (with a note), comments, assign, sessions, inbox,
-  message a role, per-role contracts.
+  a group chat with the team, per-role prompts and contracts.
 
 ## Install
 
@@ -90,7 +90,7 @@ later (`catchUp`).
 
 A card wake, a comment ping or a `team_send` does not start a stopped session unless the role has `whenStopped: "start"`:
 then the hub opens the addressed instance (`role#2`), or the role's first free slot, in tmux like the board's Start, once
-per slot while it starts (up to 2 min). `"queue"` deliveries (verify-on-next-run) never start one. A failed start leaves
+per slot while it starts. `"queue"` deliveries (verify-on-next-run) never start one. A failed start leaves
 the item in the inbox and notifies you; the Team page marks such roles "on wake", and their contract says "starts on
 wake". So a team can schedule only the first role of a flow and let the workflow bring the others up.
 
@@ -113,23 +113,30 @@ session stays busy too long. The board's activity rail lists the recent ones.
 In a session: `/team` (status), `/team role <role>`, `/team unbind`, `/team who`, `/team board`.
 
 The board is an operations console that updates live: a top bar of pages, a ⌘K palette (jump to any card or page,
-start sessions, run env actions and schedules), an activity rail (card moves, environment results, schedule runs, owner
-pings), light/dark themes, and URLs for every page, selection and open log. Pages:
+start sessions, run env actions and schedules), an activity rail (what happened, grouped by card or environment, with
+filters for cards, environments and what needs you), light/dark themes, and URLs for every page, selection and open
+log. Pages:
 - **Cards**: a list grouped by status, next role or assignee, with the properties you choose under Display; a Filter
   menu (status, next role, assignee, prefix, waiting on you); a detail pane with comments, history and field edits.
 - **Board**: the same cards as a kanban; drag a card to another column to move it.
-- **Team**: the statuses and allowed moves as a graph with the crew on it: each agent on the status of its card,
-  per-status "waits on" counts, recent moves animated, a lobby for agents with no card. Below it, tabs: **Messages**
-  (each message and wake-up with sender, recipient and the session that took it), **Crew** (one tile per role instance:
-  working/waiting for you/idle/not running, inbox, last action, Start/Resume/New, which open `omp` bound to the role in tmux session
-  `board.tmuxSession`, default `team`; message a role; its inbox and contract) and **Locks** (resource locks).
+- **Workflow**: the statuses and allowed moves as a graph with the crew on it: each agent on the status of its card,
+  per-status "waits on" counts, recent moves animated, a lobby for agents with no card.
+- **Team**: a group chat of you and all agents, with the crew on its left. The chat is read from the sessions' own
+  history: one message per turn, which opens to the turn's earlier messages and the files it edited. It also shows
+  messages between agents and their questions to you. Older messages load as you scroll up. Tag agents with `@` to
+  choose who gets a message; without a tag it goes to the last recipients. Select an agent for its session, inbox,
+  prompt (edit `.agents/prompts/*.md`; a save reaches each role on its next turn) and contract (what its session is
+  told). **Locks** lists the resource locks.
 - **Town**: the crew as an isometric office: a room per active board column, a desk per waiting card, home desks,
   a lounge for idle agents and beds for stopped ones; envelopes fly to recipients. Click a character for its pane.
 - **Environments**: each copy's services, tasks and operations, with in-line progress, a service graph and live logs.
 - **Schedules**: next and last runs, Run now.
-- **Prompts**: edit `.agents/prompts/*.md`; a save reaches each role on its next turn.
-- **Contracts**: what each role's session is told.
 - **Reports**: run logs and report folders from `reports`.
+
+**Pause and Play.** Pause ends the agent's turn and holds its messages in the inbox; the session process stays open.
+Play delivers them and tells the agent to continue. Use it also after an error or a rate limit. On a working agent,
+Play interrupts the turn, then continues it. On a closed session, Play opens `omp` bound to the role in tmux session
+`board.tmuxSession` (default `team`).
 
 `OMP_TEAM_BOARD_DEV=1` in the hub's environment serves the board unminified and rebuilds it after a client file changes.
 

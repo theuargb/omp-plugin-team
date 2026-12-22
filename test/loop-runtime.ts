@@ -44,7 +44,7 @@ async function exercise(kind: "idle" | "threshold" | "below" | "experimental") {
         await until(() => !hub.inbox.all().length);
         assert.equal(model.calls.length, 0);
       }
-      hub.send(OWNER_ACTOR, { to: "review", text: "envelope-test" });
+      hub.send(OWNER_ACTOR, { to: ["review"], text: "envelope-test" });
       if (kind === "below") {
         enqueue("ping", "second-ping");
         enqueue("queue", "extra-context");
@@ -79,7 +79,7 @@ async function rejectedThenAdmitted() {
     ack(...args);
   };
   try {
-    hub.send(OWNER_ACTOR, { to: "review", text: "retry-test" });
+    hub.send(OWNER_ACTOR, { to: ["review"], text: "retry-test" });
     await until(() => attempts === 1);
     assert.equal(hub.inbox.all().length, 1);
     assert.equal(acks, 0);
@@ -96,7 +96,46 @@ async function rejectedThenAdmitted() {
   }
 }
 
+/** A real omp turn: pause ends it and holds the inbox, play starts a new turn with what waited. */
+async function pausedThenPlayed() {
+  const hang = (_: unknown, options?: { signal?: AbortSignal }) => {
+    const { promise, reject } = Promise.withResolvers<{ content: string[] }>();
+    options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    return promise;
+  };
+  const { session, model } = await runtime({ responses: [hang, { content: ["resumed"] }] });
+  try {
+    hub.send(OWNER_ACTOR, { to: ["review"], text: "start-work" });
+    await until(() => model.calls.length === 1 && session.isStreaming && !hub.inbox.all().length);
+    hub.pause("review", 1);
+    await until(() => !session.isStreaming);
+    hub.send(OWNER_ACTOR, { to: ["review"], text: "while-paused" });
+    await Bun.sleep(300);
+    assert.equal(model.calls.length, 1);
+    assert.equal(hub.inbox.all().length, 1);
+    await hub.play("review", 1);
+    await until(() => model.calls.length === 2 && !session.isStreaming && !hub.inbox.all().length);
+    assert.match(JSON.stringify(model.calls[1]!.context.messages), /while-paused.*The owner resumed you/);
+  } finally { await session.dispose(); }
+}
+
+/** A turn that ends on a model error shows on the board until play gets the session going again. */
+async function failedThenPlayed() {
+  const { session, model } = await runtime({ settings: { retry: { enabled: false } }, responses: [() => { throw new Error("model exploded"); }, { content: ["recovered"] }] });
+  const problem = () => hub.who().sessions.find((s) => s.role === "review")?.problem;
+  try {
+    hub.send(OWNER_ACTOR, { to: ["review"], text: "start-work" });
+    await until(() => problem()?.kind === "error" && !session.isStreaming);
+    assert.match(problem()!.text, /model exploded/);
+    await hub.play("review", 1);
+    await until(() => model.calls.length === 2 && !session.isStreaming && !hub.inbox.all().length);
+    assert.equal(problem(), undefined);
+  } finally { await session.dispose(); }
+}
+
 try {
+  await pausedThenPlayed();
+  await failedThenPlayed();
   for (const kind of ["idle", "threshold", "below", "experimental"] as const) await exercise(kind);
   await rejectedThenAdmitted();
 } finally { await socket.stop(true); }

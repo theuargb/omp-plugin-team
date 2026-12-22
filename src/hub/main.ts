@@ -90,8 +90,8 @@ const page = async (path: string) => {
 };
 if (dev) watch(CLIENT_DIR, { recursive: true }, () => (bundle = undefined));
 const handleBoardGuarded = guarded((req) => handleBoardRequest(daemon, req, page));
-/** Requests that may stay open: the live feed, session starts (a worktree setup may run), env actions. */
-const UNTIMED = /^\/api\/(events|p\/[^/]+\/(sessions\/start|env\/action))$/;
+/** Requests that may stay open: the live feed, env actions, and session starts, restarts and schedule runs (a worktree setup may run). */
+const UNTIMED = /^\/api\/(events|p\/[^/]+\/(sessions\/(start|start-all|restart|play|play-all)|schedules\/[^/]+\/run|env\/action))$/;
 function serveBoard(port: number): Bun.Server<undefined> {
   return Bun.serve({
     hostname: "127.0.0.1",

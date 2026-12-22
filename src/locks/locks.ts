@@ -150,7 +150,7 @@ const describe = (h: Holder, root: string) => `${labelFor(h, root)} (pid ${h.pid
 export async function acquire(
   specs: LockSpec[],
   holder: Omit<Holder, "pid" | "since">,
-  opts: { waitMs: number; onWait: (text: string) => void; held: Set<string> },
+  opts: { waitMs: number; onWait: (text: string, resource: string) => void; held: Set<string> },
 ): Promise<() => void> {
   const taken: string[] = [];
   const waits: string[] = [];
@@ -178,7 +178,7 @@ export async function acquire(
           announced = true;
           writeFileSync(waitFile(spec), JSON.stringify(me) + "\n");
           waits.push(waitFile(spec));
-          opts.onWait(`[omp-team lock] waiting for ${spec.resource}, held by: ${current.map((h) => describe(h, me.root)).join("; ") || "unknown"}`);
+          opts.onWait(`[omp-team lock] waiting for ${spec.resource}, held by: ${current.map((h) => describe(h, me.root)).join("; ") || "unknown"}`, spec.resource);
         }
         if (Date.now() >= deadline) {
           throw new LockTimeoutError(

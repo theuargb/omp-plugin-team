@@ -45,8 +45,8 @@ describe("start on wake", () => {
     }
     await hub.route();
     const director = register("director");
-    hub.send(hub.actorOf(director.key), { to: "review", text: "one" });
-    hub.send(hub.actorOf(director.key), { to: "review", text: "two" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "one" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "two" });
     expect(hub.inbox.all().filter((i) => i.to.role === "review").length).toBeGreaterThanOrEqual(3);
     expect(starts).toEqual([{ role: "review", instance: 1 }]);
   });
@@ -55,7 +55,7 @@ describe("start on wake", () => {
     const { hub, starts, register } = makeHub();
     register("review");
     const director = register("director");
-    hub.send(hub.actorOf(director.key), { to: "review", text: "hi" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "hi" });
     expect(starts).toEqual([]);
   });
 
@@ -65,7 +65,7 @@ describe("start on wake", () => {
     await hub.moveCard(OWNER, { id: "QA-0001", to: "fixed", note: "landed" });
     expect(hub.inbox.all().map((i) => [i.to.role, i.kind])).toEqual([["qa", "queue"]]);
     const review = register("review");
-    hub.send(hub.actorOf(review.key), { to: "director", text: "hi" });
+    hub.send(hub.actorOf(review.key), { to: ["director"], text: "hi" });
     expect(hub.inbox.all().some((i) => i.to.role === "director")).toBe(true);
     expect(starts).toEqual([]);
   });
@@ -81,13 +81,13 @@ describe("start on wake", () => {
   test("a failed start keeps the item, does not throw, and notifies; no retry on the next wake", async () => {
     const { hub, starts, register } = makeHub([], true);
     const director = register("director");
-    hub.send(hub.actorOf(director.key), { to: "review", text: "hi" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "hi" });
     await Bun.sleep(0);
     expect(hub.inbox.all().map((i) => i.to.role)).toEqual(["review"]);
     const notice = hub.notifier.recent()[0]!;
     expect(notice.kind).toBe("wake");
     expect(notice.title).toContain("could not start review");
-    hub.send(hub.actorOf(director.key), { to: "review", text: "again" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "again" });
     expect(starts).toHaveLength(1);
   });
 
@@ -96,7 +96,7 @@ describe("start on wake", () => {
     alive.add(999);
     const review = register("review", 1, 999);
     const director = register("director");
-    hub.send(hub.actorOf(director.key), { to: "review", text: "hi" });
+    hub.send(hub.actorOf(director.key), { to: ["review"], text: "hi" });
     hub.unregister(review.key);
     expect(starts).toEqual([]);
     alive.delete(999);

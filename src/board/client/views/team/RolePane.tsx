@@ -1,24 +1,25 @@
-// Detail pane for one crew slot: session, inbox, message, contract.
+// Detail pane for one crew slot: pause and play, session, inbox, prompt, contract.
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { XIcon } from "lucide-react";
+import { CopyIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { projectApi, type BoardData, type CrewSlot, EFFORTS, type ModelRoleOption, queryClient, type SendResponse } from "@/api.ts";
+import { projectApi, type BoardData, type CrewSlot, EFFORTS, type ModelRoleOption, queryClient } from "@/api.ts";
 import { useProject } from "@/project.ts";
-import { PromptInput } from "@/components/ai/chat.tsx";
 import { Queue } from "@/components/ai/queue.tsx";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { act } from "@/notify.ts";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { act, ok } from "@/notify.ts";
 import type { TeamSearch } from "@/search.ts";
 import { StatusDot } from "@/shell/StatusDot.tsx";
 import { Time } from "@/shell/Time.tsx";
 import { AskForm } from "./AskForm.tsx";
-import { type Base, NewSessionButton, SessionControls, SlotStatus, StartButton, closeSlot, openSlot, slotInfo, slotStatus } from "./RoleTile.tsx";
+import { PromptEditor } from "./PromptEditor.tsx";
+import { type Base, NewSessionButton, PauseButton, PlayButton, SessionControls, SlotStatus, StartButton, StartProgress, closeSlot, openSlot, slotInfo, slotStatus } from "./RoleTile.tsx";
 
 type Tab = TeamSearch["tab"];
 
@@ -40,7 +41,9 @@ export function RolePane({ data, slot, tab, base }: { data: BoardData; slot: Cre
             <SlotStatus info={info} />
           </div>
         </div>
-        <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}>
+        <PlayButton data={data} slot={slot} size="sm" label="Play" />
+        <PauseButton slot={slot} size="sm" label="Pause" />
+        <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={close}>
           <XIcon />
         </Button>
       </div>
@@ -48,23 +51,21 @@ export function RolePane({ data, slot, tab, base }: { data: BoardData; slot: Cre
         <TabsList className="m-2 self-start">
           <TabsTrigger value="session">Session</TabsTrigger>
           <TabsTrigger value="inbox">Inbox</TabsTrigger>
-          <TabsTrigger value="message">Message</TabsTrigger>
+          <TabsTrigger value="prompt">Prompt</TabsTrigger>
           <TabsTrigger value="contract">Contract</TabsTrigger>
         </TabsList>
-        <div className="min-h-0 flex-1 overflow-auto px-3 pb-3">
-          <TabsContent value="session">
-            <Session data={data} slot={slot} />
-          </TabsContent>
-          <TabsContent value="inbox">
-            <Inbox data={data} slot={slot} />
-          </TabsContent>
-          <TabsContent value="message">
-            <SendForm data={data} slot={slot} />
-          </TabsContent>
-          <TabsContent value="contract">
-            <Contract slot={slot} />
-          </TabsContent>
-        </div>
+        <TabsContent value="session" className="min-h-0 overflow-auto px-3 pb-3">
+          <Session data={data} slot={slot} />
+        </TabsContent>
+        <TabsContent value="inbox" className="min-h-0 overflow-auto px-3 pb-3">
+          <Inbox data={data} slot={slot} />
+        </TabsContent>
+        <TabsContent value="prompt" className="flex min-h-0 flex-col">
+          <PromptEditor key={slot.role} role={slot.role} />
+        </TabsContent>
+        <TabsContent value="contract" className="min-h-0 overflow-auto px-3 pb-3">
+          <Contract slot={slot} />
+        </TabsContent>
       </Tabs>
     </div>
   );
@@ -87,6 +88,10 @@ function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
       {ask && <AskForm key={ask.id} ask={ask} />}
       <dl className="divide-y">
         <KV k="State"><StatusDot state={slotStatus(info)} /></KV>
+        {slot.paused && <KV k="Paused"><Time at={slot.paused} /></KV>}
+        {live?.problem && <KV k="Problem"><span className="whitespace-pre-wrap">{live.problem.text}</span></KV>}
+        {live?.problem?.until && <KV k="Next try"><Time at={live.problem.until} /></KV>}
+        {info.starting && <KV k="Start"><StartProgress starting={info.starting} /></KV>}
         {live && <KV k="PID"><span className="font-mono">{live.pid}</span></KV>}
         {live?.busySince && <KV k="Busy since"><Time at={live.busySince} /></KV>}
         {kept && (
@@ -97,10 +102,18 @@ function Session({ data, slot }: { data: BoardData; slot: CrewSlot }) {
         {slot.branch && <KV k="Branch"><span className="font-mono">{slot.branch}</span></KV>}
       </dl>
       <div className="flex gap-2">
-        {live ? <SessionControls data={data} slot={slot} live={live} /> : <StartButton data={data} slot={slot} size="sm" />}
-        {!live && <NewSessionButton data={data} slot={slot} size="sm" />}
+        {live ? (
+          <SessionControls data={data} slot={slot} />
+        ) : (
+          <>
+            <StartButton data={data} slot={slot} />
+            <NewSessionButton data={data} slot={slot} />
+          </>
+        )}
       </div>
-      <p className="text-xs text-muted-foreground">Start opens a session in tmux session “{data.tmuxSession}”.</p>
+      <p className="text-xs text-muted-foreground">
+        Sessions open in tmux session “{data.tmuxSession}”. Pause ends the turn and holds messages; Play continues, and opens the session when it is closed.
+      </p>
       <ModelSetting data={data} slot={slot} />
     </div>
   );
@@ -200,67 +213,36 @@ function Inbox({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   );
 }
 
-function SendForm({ data, slot }: { data: BoardData; slot: CrewSlot }) {
-  const project = useProject();
-  const targets = data.roles.flatMap((r) => [r.name, ...(r.maxInstances > 1 ? Array.from({ length: r.maxInstances }, (_, i) => `${r.name}#${i + 1}`) : [])]);
-  const [picked, setTo] = useState<string | null>(null);
-  const preset = targets.includes(slot.label) ? slot.label : slot.role;
-  const to = picked && targets.includes(picked) ? picked : (targets.includes(preset) ? preset : (targets[0] ?? ""));
-  const [verb, setVerb] = useState("");
-  const [card, setCard] = useState("");
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const send = async () => {
-    setSending(true);
-    await act(async () => {
-      const out = await projectApi<SendResponse>(project, "POST", "send", { to, verb, text, card });
-      setText("");
-      return `${out.status}: ${out.detail}`;
-    });
-    setSending(false);
-  };
-  return (
-    <PromptInput
-      value={text}
-      onChange={setText}
-      onSubmit={() => void send()}
-      sending={sending}
-      placeholder="Message (it starts a turn when the role is running, else it waits in its inbox)"
-      footer={
-        <>
-          <NativeSelect size="sm" value={to} onChange={(e) => setTo(e.currentTarget.value)}>
-            {targets.map((t) => (
-              <NativeSelectOption key={t} value={t}>
-                {t}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <NativeSelect size="sm" value={verb} onChange={(e) => setVerb(e.currentTarget.value)}>
-            <NativeSelectOption value="">(no verb)</NativeSelectOption>
-            {data.verbs.map((v) => (
-              <NativeSelectOption key={v} value={v}>
-                {v}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <Input className="h-7 w-40" placeholder="card id (optional)" value={card} onChange={(e) => setCard(e.currentTarget.value)} />
-        </>
-      }
-    />
-  );
-}
-
 function Contract({ slot }: { slot: CrewSlot }) {
   const project = useProject();
+  const [raw, setRaw] = useState(false);
   const q = useQuery({
     queryKey: ["contract", project, slot.role, slot.instance],
     queryFn: () => projectApi<string>(project, "GET", `contract/${encodeURIComponent(slot.role)}?instance=${slot.instance}`),
   });
   if (q.error) return <p className="text-sm text-fail">{q.error.message}</p>;
+  const text = q.data ?? "";
   return (
-    <div className="markdown">
-      <Markdown remarkPlugins={[remarkGfm]}>{q.data ?? ""}</Markdown>
-    </div>
+    <>
+      <div className="flex items-center gap-2 pb-2">
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">What this session is told on every turn, assembled from the team config.</span>
+        <Button size="sm" variant="ghost" disabled={!text} onClick={() => void navigator.clipboard.writeText(text).then(() => ok("contract copied"))}>
+          <CopyIcon /> Copy
+        </Button>
+        <ToggleGroup variant="outline" size="sm" value={[raw ? "raw" : "rendered"]} onValueChange={(v) => v[0] && setRaw(v[0] === "raw")}>
+          <ToggleGroupItem value="rendered">Rendered</ToggleGroupItem>
+          <ToggleGroupItem value="raw">Raw</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      {raw ? (
+        <CodeBlock size="sm">
+          <CodeBlockContent wrap>{text}</CodeBlockContent>
+        </CodeBlock>
+      ) : (
+        <div className="markdown">
+          <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+        </div>
+      )}
+    </>
   );
 }
-

@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseConfig } from "../src/config/load.ts";
+import { acquire, LockTimeoutError, specsFor } from "../src/locks/locks.ts";
 import { findTeamRoot } from "../src/shared/paths.ts";
 import { listWorktrees, prepareWorktree, worktreeSlot } from "../src/worktree/worktree.ts";
+import { git, worktreeRepo } from "./helpers.ts";
 
 const temps: string[] = [];
 const temp = () => {
@@ -17,39 +17,7 @@ afterAll(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
 });
 
-const git = (cwd: string, ...args: string[]) => {
-  const r = spawnSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { encoding: "utf8" });
-  if (r.status !== 0) throw new Error(r.stderr);
-  return r.stdout.trim();
-};
-
-function configText(worktrees: Record<string, unknown>): string {
-  return JSON.stringify({
-    version: 1,
-    tracker: { kind: "fs", dir: "reports" },
-    roles: { implementer: { tag: "AGENT", emoji: "🔁", maxInstances: 2, worktree: true }, review: { tag: "REVIEW", emoji: "🕵️", worktree: true } },
-    prefixes: {},
-    statuses: [{ id: "open" }],
-    transitions: [],
-    create: [],
-    nextOwner: [],
-    worktrees,
-  });
-}
-
-/** A git repo on branch `trunk` with a committed team config; worktrees go to `<tmp>/wts`. */
-function repo(worktrees: Record<string, unknown> = {}) {
-  const base = temp();
-  const root = join(base, "main");
-  mkdirSync(join(root, ".agents"), { recursive: true });
-  const text = configText({ dir: "../wts", ...worktrees });
-  writeFileSync(join(root, ".agents", "team.jsonc"), text);
-  writeFileSync(join(root, "lock.txt"), "v1\n");
-  git(root, "init", "-q", "-b", "trunk");
-  git(root, "add", "-A");
-  git(root, "commit", "-qm", "init");
-  return { base, root, config: parseConfig(text) };
-}
+const repo = (worktrees?: Record<string, unknown>, resources?: Record<string, unknown>) => worktreeRepo(temp(), worktrees, resources);
 
 describe("team root of linked worktrees", () => {
   test("a linked worktree belongs to its main checkout's team", () => {
@@ -90,6 +58,24 @@ describe("worktrees", () => {
       ["implementer#2", true, true],
       ["review", false, false],
     ]);
+  });
+
+  test("only the first setup of a worktree queues for setupLock", async () => {
+    const { root, config } = repo({ setup: "echo run >> count", setupWhen: ["lock.txt"], setupLock: "heavy" }, { heavy: { scope: "root" } });
+    const slot = worktreeSlot(config, root, "implementer", 1)!;
+    const hold = () => acquire(specsFor(config, root, ["heavy"]), { label: "other", command: "x", root }, { waitMs: 0, onWait() {}, held: new Set() });
+
+    let release = await hold();
+    const waited: string[] = [];
+    await expect(prepareWorktree(config, root, slot, { waitMs: 0, onWait: (resource) => waited.push(resource) })).rejects.toBeInstanceOf(LockTimeoutError);
+    expect(waited).toEqual(["heavy"]);
+    release();
+    expect((await prepareWorktree(config, root, slot, { waitMs: 0 })).ran).toBe(true);
+
+    release = await hold();
+    writeFileSync(join(slot.path, "lock.txt"), "v2\n");
+    expect((await prepareWorktree(config, root, slot, { waitMs: 0 })).ran).toBe(true);
+    release();
   });
 
   test("a failing setup throws with its exit code and output tail, and is retried next time", async () => {

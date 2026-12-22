@@ -20,11 +20,15 @@ import {
   type RoleModel,
   roleModelKey,
   type SendResponse,
+  type SessionProblem,
   type WhoResponse,
 } from "../shared/protocol.ts";
 import { registerAsk } from "./ask.ts";
 import { checkToolCall } from "./guard.ts";
 import { applyTitle, titleOnInput } from "./title.ts";
+
+/** How long an interrupted turn may take to end before the next poll. */
+const ABORT_WAIT_MS = 10_000;
 
 const ROLE_ENTRY = "omp-team.role";
 const MESSAGE_TYPE = "omp-team";
@@ -76,6 +80,8 @@ interface SessionState {
   admission?: Admission;
   /** ISO start of the turn in progress; sent on (re-)registration so a hub restart mid-turn keeps the session busy. */
   busySince?: string;
+  /** omp is repeating a failed model request. */
+  retrying?: boolean;
 }
 
 /** Per omp session (module state is shared with subagent sessions of the same process). */
@@ -233,7 +239,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       name: "team_send",
       label: "Team: message a role",
       description:
-        "Message a role (`review`) or one instance (`implementer#2`). Delivered to the live session (it gets a turn) or kept in the role's inbox until a session starts. `verb` is a typed message verb from your contract (e.g. REVIEW, COMMITTED); put its args in `text`.",
+        "Message a role (`review`), one instance (`implementer#2`) or `owner` (the human: a question, a decision or a result that needs them). Delivered to the live session (it gets a turn) or kept in the role's inbox until a session starts. `verb` is a typed message verb from your contract (e.g. REVIEW, COMMITTED); put its args in `text`.",
       approval: "write" as const,
       parameters: z.object({
         to: z.string(),
@@ -509,7 +515,12 @@ export default function ompTeam(pi: ExtensionAPI): void {
           signal,
         );
         if (signal.aborted) return;
-        if (r.control === "interrupt") ctx.abort();
+        if (r.control === "interrupt") {
+          ctx.abort();
+          // The next delivery (the owner's "continue") must start a turn, not join the one being ended.
+          for (const end = Date.now() + ABORT_WAIT_MS; !ctx.isIdle() && Date.now() < end && !signal.aborted; ) await Bun.sleep(50);
+          continue;
+        }
         if (r.control === "stop") {
           ctx.shutdown();
           return;
@@ -599,16 +610,36 @@ export default function ompTeam(pi: ExtensionAPI): void {
     if (ctx.agent.kind === "sub" || !state) return;
     state.busySince = new Date().toISOString();
     if (!state.bound) return;
-    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: true, ...activeModel(ctx) }).catch(() => {});
+    // A retry starts the agent again: its problem ends with auto_retry_end.
+    const problem = state.retrying ? {} : { problem: null };
+    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: true, ...problem, ...activeModel(ctx) }).catch(() => {});
   });
 
-  pi.on("agent_end", (_event, ctx) => {
+  pi.on("agent_end", (event, ctx) => {
     const state = stateOf(ctx);
     if (ctx.agent.kind === "sub" || !state) return;
     state.busySince = undefined;
     if (!state.bound) return;
-    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: false, ...activeModel(ctx) }).catch(() => {});
+    const last = event.messages.filter((m) => m.role === "assistant").at(-1);
+    const failed = !event.willContinue && last?.stopReason === "error";
+    const problem = failed ? { problem: { kind: "error", text: last.errorMessage || "the model request failed" } satisfies SessionProblem } : {};
+    state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { busy: false, ...problem, ...activeModel(ctx) }).catch(() => {});
   });
+
+  function reportProblem(ctx: ExtensionContext, retrying: boolean, problem: SessionProblem | null): void {
+    const state = stateOf(ctx);
+    if (ctx.agent.kind === "sub" || !state) return;
+    state.retrying = retrying;
+    if (state.bound) state.client.post(`/sessions/${encodeURIComponent(state.bound.key)}/state`, { problem }).catch(() => {});
+  }
+
+  pi.on("auto_retry_start", (event, ctx) =>
+    reportProblem(ctx, true, { kind: "retrying", text: event.errorMessage || "the model request failed", until: new Date(Date.now() + event.delayMs).toISOString() }),
+  );
+
+  pi.on("auto_retry_end", (event, ctx) =>
+    reportProblem(ctx, false, event.success ? null : { kind: "error", text: event.finalError || "the model request failed" }),
+  );
 
   pi.on("input", async (event, ctx) => {
     const bound = stateOf(ctx)?.bound;

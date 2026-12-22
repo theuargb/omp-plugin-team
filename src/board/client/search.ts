@@ -17,17 +17,17 @@ export const cardsSearch = z.object({
 export type CardsSearch = z.output<typeof cardsSearch>;
 
 /** Shared by the Team and Town pages. */
+export const TABS = ["session", "inbox", "prompt", "contract"] as const;
 export const teamDefaults = { i: 1, tab: "session" } as const;
 export const teamSearch = z.object({
   i: z.coerce.number().int().min(1).default(1).catch(1),
-  tab: z.enum(["session", "inbox", "message", "contract"]).default("session").catch("session"),
+  tab: z.enum(TABS).default("session").catch("session"),
 });
 export type TeamSearch = z.output<typeof teamSearch>;
 
-/** The Team page: the workflow graph keeps the card filters, plus the role pane's slot and tab. */
-export const teamPageDefaults = { ...cardsDefaults, ...teamDefaults } as const;
-export const teamPageSearch = cardsSearch.extend(teamSearch.shape);
-export type TeamPageSearch = z.output<typeof teamPageSearch>;
+/** The Team page: `to` tags an agent in the chat's message box, which then takes it out of the URL. */
+export const teamPageDefaults = { ...teamDefaults, to: "" } as const;
+export const teamPageSearch = teamSearch.extend({ to: str });
 
 export const envsDefaults = { tab: "services", log: "" } as const;
 export const envsSearch = z.object({
@@ -36,9 +36,3 @@ export const envsSearch = z.object({
   log: str,
 });
 export type EnvsSearch = z.output<typeof envsSearch>;
-
-export const promptsDefaults = { path: "" } as const;
-export const promptsSearch = z.object({ path: str });
-
-export const contractsDefaults = { raw: false } as const;
-export const contractsSearch = z.object({ raw: z.boolean().default(false).catch(false) });

@@ -581,7 +581,7 @@
           }
         },
         "setupLock": {
-          "description": "Resource held while `setup` runs.",
+          "description": "Resource held while the first `setup` of a worktree runs; re-runs do not queue for it.",
           "type": "string"
         }
       },

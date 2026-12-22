@@ -34,6 +34,7 @@ import type {
   RosterView,
   SendResponse,
   SessionControl,
+  SessionProblem,
   WhoResponse,
 } from "../shared/protocol.ts";
 import { launchModelArgs, roleModelKey } from "../shared/protocol.ts";
@@ -55,11 +56,13 @@ import {
 } from "../workflow/engine.ts";
 import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
 import { PendingAsk, unavailable } from "./asks.ts";
+import { ChatFeed, ChatLog, locateSession } from "./chat.ts";
 import { HttpError } from "./errors.ts";
 import { type CardEvent, EventLog } from "./events.ts";
-import { Inbox, type InboxItem } from "./inbox.ts";
+import { Inbox, type InboxItem, readLines } from "./inbox.ts";
 import { type Notice, type NoticeKind, Notifier } from "./notify.ts";
 import { leaseHeld, listModelRoles, type ModelRoleOption, ompPath, tmuxPath } from "./omp.ts";
+import { Paused } from "./paused.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
@@ -71,6 +74,19 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
 /** How long a launched session may take to register before its slot counts as free again. */
 const STARTING_MS = 120_000;
+/** What a played session gets: the first line of its next turn. */
+const CONTINUE = "[team] The owner resumed you. Continue where you stopped; check your queue if nothing was in progress.";
+
+/** A start in flight: from the request until its session registers, or STARTING_MS after tmux opened omp. */
+interface StartMark {
+  since: number;
+  /** When tmux opened omp; unset while the worktree is being prepared. */
+  launchedAt?: number;
+  step: "preparing worktree" | "setting up worktree" | "opening omp";
+  /** The lock the worktree setup is queued for. */
+  waitingFor?: string;
+}
+const startExpired = (m: StartMark) => m.launchedAt !== undefined && Date.now() - m.launchedAt >= STARTING_MS;
 
 /** A card as the board shows it: placed in a column, with its next owner and where each column drop would move it. */
 export interface BoardCard extends Card {
@@ -97,7 +113,6 @@ export interface BoardData {
   roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null; whenStopped: "start" | "queue" }[];
   /** Card id prefix → owning role. */
   prefixes: Record<string, string>;
-  verbs: string[];
   cards: BoardCard[];
   who: WhoResponse;
   /** Undelivered inbox items, `to` as a role label. */
@@ -132,6 +147,10 @@ export interface CrewSlot {
   lastEvent?: CardEvent;
   /** The card the slot is on: the one it last acted on, while that card waits on its role or it made the last change. */
   focus?: string;
+  /** A start in flight. */
+  starting?: { since: string; detail: string };
+  /** Since when the owner has it paused. */
+  paused?: string;
 }
 
 export interface MessageView {
@@ -157,11 +176,15 @@ export function focusOf(slot: { label: string; role: string }, cards: { id: stri
   return events.history(card.id)[0]?.actor === slot.label || card.next === slot.role ? card.id : undefined;
 }
 
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
 function messageText(content: string): string {
   return (content.split("\n", 1)[0] ?? "").replace(/^\[team\] [^:]+: /, "").slice(0, 160);
 }
 
 export interface HubOptions {
+  /** Finds the omp session file of a session id (tests). */
+  locateSession?: (sessionId: string) => Promise<string | undefined>;
   /** Write inbox/acks/router state under the state dir (off in some tests). Default true. */
   persist?: boolean;
   isAlive?: (pid: number) => boolean;
@@ -196,6 +219,9 @@ export class Hub {
   readonly scheduler: Scheduler;
   readonly notifier: Notifier;
   readonly envs: Environments;
+  readonly chat: ChatFeed;
+  readonly paused: Paused;
+  private readonly chatLog: ChatLog;
   readonly mutex = new Mutex();
   readonly version: string;
   readonly configFile: string;
@@ -212,8 +238,8 @@ export class Hub {
   private readonly isAlive: (pid: number) => boolean;
   private readonly kill: (pid: number) => void;
   private readonly stopGraceMs: number;
-  /** `role#instance` → when a start was launched; cleared when the slot registers, ignored after STARTING_MS. */
-  private readonly starting = new Map<string, number>();
+  /** `role#instance` → its start in flight; cleared when the slot registers or the start fails, ignored once expired. */
+  private readonly starting = new Map<string, StartMark>();
   /** `role#instance` → when a start on wake failed; no retry on wake before STARTING_MS. */
   private readonly wakeFailed = new Map<string, number>();
   /** `role#instance` → pid of an omp that unregistered but has not exited: it still holds the session's lease. */
@@ -232,10 +258,33 @@ export class Hub {
     const files = hubFiles(stateDir(root, this.config?.stateDir));
     const persist = options.persist ?? true;
     this.sessions = new Sessions(() => this.requireConfig(), options.isAlive);
-    this.inbox = new Inbox(this.sessions, persist ? { inbox: files.inbox, acks: files.acks } : undefined, (item) => this.startOnWake(item));
+    this.paused = new Paused(persist ? files.paused : undefined);
+    this.inbox = new Inbox(
+      this.sessions,
+      persist ? { inbox: files.inbox, acks: files.acks } : undefined,
+      (item) => this.startOnWake(item),
+      (slot) => this.paused.has(slot),
+    );
     this.router = new Router(persist ? files.router : undefined);
     this.events = new EventLog(persist ? files.events : undefined);
     this.roster = new Roster(persist ? files.roster : undefined);
+    this.chatLog = new ChatLog(persist ? files.chat : undefined, () =>
+      readLines<InboxItem>(files.inbox)
+        .filter((item) => item.kind === "message")
+        .map((item) => ({ item, to: this.config ? labelOf(this.config, item.to.role, item.to.instance) : item.to.role })),
+    );
+    this.chat = new ChatFeed(
+      root,
+      this.chatLog,
+      () => {
+        const config = this.requireConfig();
+        return this.roster
+          .history()
+          .filter((s) => config.roles.has(s.role))
+          .map((s) => ({ label: labelOf(config, s.role, s.instance), sessionId: s.sessionId, cwd: s.cwd ?? root }));
+      },
+      options.locateSession ?? locateSession,
+    );
     this.notifier = new Notifier(root, () => this.config);
     this.scheduler = new Scheduler(
       {
@@ -361,7 +410,7 @@ export class Hub {
     const minutes = config.notify.stuckMinutes;
     if (!minutes) return;
     for (const s of this.sessions.all()) {
-      if (!s.busy || s.ask || s.stuckNotified || s.busySince === undefined || Date.now() - s.busySince < minutes * 60_000) continue;
+      if (!s.busy || s.ask || s.stuckNotified || this.paused.has(s) || s.busySince === undefined || Date.now() - s.busySince < minutes * 60_000) continue;
       s.stuckNotified = true;
       const since = new Date(s.busySince).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       this.notify("stuck", `${labelOf(config, s.role, s.instance)} busy for ${minutes} min`, `still working since ${since}; check its session`);
@@ -491,12 +540,13 @@ export class Hub {
       if (!Number.isInteger(instance) || instance < 1 || instance > limit) throw new HttpError(400, `team: ${role} has instances 1–${limit}`);
       const live = this.sessions.instance(role, instance);
       if (live) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is already running (pid ${live.pid})`);
-      if (this.isStarting(role, instance)) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is starting`);
+      const start = this.startOf(role, instance);
+      if (start) throw new HttpError(409, `team: ${labelOf(config, role, instance)} is starting (${this.startDetail(start)})`);
     } else {
       instance = this.freeSlot(role);
       if (instance === undefined) {
         const one = this.sessions.instance(role, 1);
-        throw new HttpError(409, limit === 1 && one ? `team: ${role} is already running (pid ${one.pid})` : `team: all ${limit} ${role} instances are running`);
+        throw new HttpError(409, limit === 1 && one ? `team: ${role} is already running (pid ${one.pid})` : `team: all ${limit} ${role} instances are running or paused`);
       }
     }
     const label = labelOf(config, role, instance);
@@ -506,10 +556,14 @@ export class Hub {
     if (opts.fresh || !entry || (entry.cwd ?? this.root) !== cwd) return { role, instance, label, sessionId: randomUUID(), resumed: false, cwd };
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
-    if (leaseHeld(omp, [entry.sessionId]).has(entry.sessionId)) {
-      throw new HttpError(409, `team: ${label}'s session ${entry.sessionId} is open in another omp process; close it there, or start with --new`);
-    }
+    this.refuseOpenSession(omp, label, entry.sessionId);
     return { role, instance, label, sessionId: entry.sessionId, resumed: true, cwd };
+  }
+
+  /** A second omp on an open session forks it into a new file, so it must not be launched. */
+  private refuseOpenSession(omp: string, label: string, sessionId: string): void {
+    if (!leaseHeld(omp, [sessionId]).has(sessionId)) return;
+    throw new HttpError(409, `team: ${label}'s session ${sessionId} is open in another omp process; close it there, or start with --new`);
   }
 
   /** Where `role`'s `instance` runs: its worktree, else the team root. */
@@ -588,6 +642,13 @@ export class Hub {
     this.changed();
   }
 
+  setProblem(key: string, problem: SessionProblem | undefined): void {
+    const session = this.sessions.get(key);
+    if (!session.problem && !problem) return;
+    session.problem = problem;
+    this.changed();
+  }
+
   waitAsk(key: string, id: string, html: string, signal: AbortSignal): Promise<AskReply> {
     const session = this.sessions.get(key);
     if (signal.aborted || session.stopAt !== undefined || session.ask || this.sessions.all().some((s) => s.ask?.id === id)) throw unavailable();
@@ -626,7 +687,7 @@ export class Hub {
           session.control = undefined;
           return { ...answer([]), control };
         }
-        if (!hold) {
+        if (!hold && !this.paused.has(session)) {
           const items = this.inbox.take(session);
           if (items.length) return answer(items.map((i) => ({ id: i.id, kind: i.kind, content: i.content })));
         }
@@ -699,6 +760,7 @@ export class Hub {
         pending: this.inbox.forSession(s).length,
         model: s.model,
         effort: s.effort,
+        problem: s.problem,
       }));
     const live = new Set(sessions.map((s) => s.role));
     const idleRoles = [...config.roles.keys()].filter((r) => !live.has(r)).map((role) => ({ role, pending: this.inbox.pendingForRole(role) }));
@@ -758,10 +820,12 @@ export class Hub {
       const card = await this.load(id);
       const next = planComment(config, actor, card, text, to);
       await this.tracker.write(next);
-      this.record(config, actor, next, { op: "comment", recipients: to?.length ? to : undefined });
+      const flat = text.trim().replace(/\s*\r?\n\s*/g, " ");
+      this.record(config, actor, next, { op: "comment", recipients: to?.length ? to : undefined, note: cut(flat, 200) });
       if (to?.includes(OWNER) && actor.role !== OWNER) {
-        const flat = text.replace(/\s*\r?\n\s*/g, " ");
-        this.notify("owner-ping", `${labelOf(config, actor.role, actor.instance)} on ${card.id}`, `${String(card.title ?? "")}: ${flat.length > 300 ? `${flat.slice(0, 300)}…` : flat}`);
+        const from = labelOf(config, actor.role, actor.instance);
+        this.chatLog.append({ from, to: [OWNER], text: text.trim(), card: card.id, items: [] });
+        this.notify("owner-ping", `${from} on ${card.id}`, `${String(card.title ?? "")}: ${cut(flat, 300)}`);
       }
       return next;
     });
@@ -821,38 +885,64 @@ export class Hub {
 
   // ---- messaging
 
-  send(from: Actor, input: { to: string; verb?: string; text: string; card?: string }): SendResponse {
+  /** One message to roles, instances or the owner, kept in the team chat. A recipient that is refused refuses it all. */
+  send(from: Actor, input: { to: string[]; verb?: string; text: string; card?: string }): SendResponse {
     const config = this.requireConfig();
-    if (!input.text?.trim() && !input.verb) throw new HttpError(400, "team: a message needs text or a verb");
+    const fromLabel = labelOf(config, from.role, from.instance);
+    const body = `${input.verb ? `${input.verb} ` : ""}${input.text.trim()}`.trim();
+    if (!body) throw new HttpError(400, "team: a message needs text or a verb");
+    const recipients = new Map(input.to.map((text) => this.recipient(config, from, text, input.verb)).map((to) => [labelOf(config, to.role, to.instance), to]));
+    if (!recipients.size) throw new HttpError(400, "team: a message needs a recipient");
+    const items: { to: string; id: string }[] = [];
+    for (const [label, to] of recipients) {
+      if (to.role === OWNER) {
+        this.notify("owner-ping", `message from ${fromLabel}`, cut(body.replace(/\s*\r?\n\s*/g, " "), 300));
+        continue;
+      }
+      const content =
+        `[team] ${fromLabel} → ${label}: ${body}${input.card ? ` (card ${input.card})` : ""}\n` +
+        (from.role === OWNER
+          ? "This is the owner (the human); they read what you end your turn with in the team chat."
+          : `Reply with team_send to "${fromLabel}" only when they need an answer or a result; never just to acknowledge.`);
+      items.push({ to: label, id: this.inbox.enqueue({ to, kind: "message", content, card: input.card, from: fromLabel }).id });
+    }
+    this.chatLog.append({ from: fromLabel, to: [...recipients.keys()], text: body, card: input.card, items });
+    this.changed();
+
+    const reached: string[] = [];
+    const waiting: string[] = [];
+    for (const [label, to] of recipients) {
+      if (to.role === OWNER) {
+        reached.push("the owner's team chat");
+        continue;
+      }
+      const live = this.sessions.ofRole(to.role).filter((s) => to.instance === undefined || s.instance === to.instance);
+      const free = live.find((s) => !this.paused.has(s));
+      if (free) reached.push(labelOf(config, free.role, free.instance));
+      else if (live.length) waiting.push(`${label} is paused; it gets this when the owner resumes it`);
+      else waiting.push(`no live ${label} session; it gets this when one starts (${this.inbox.pendingForRole(to.role)} pending)`);
+    }
+    return { status: waiting.length ? "queued" : "delivered", detail: [...(reached.length ? [`delivered to ${reached.join(", ")}`] : []), ...waiting].join("; ") };
+  }
+
+  /** Who `text` names, checked against what `from` may send there. */
+  private recipient(config: CompiledConfig, from: Actor, text: string, verbName?: string): { role: string; instance?: number } {
     let to: { role: string; instance?: number };
     try {
-      to = parseRecipient(config, input.to);
+      to = parseRecipient(config, text);
     } catch (error) {
       throw new HttpError(400, (error as Error).message);
     }
-    if (to.role === OWNER) throw new HttpError(400, 'team: the owner has no session; comment on a card with to: ["owner"]');
-    if (input.verb) {
-      const verb = config.raw.verbs?.[input.verb];
-      if (!verb) throw new HttpError(400, `team: unknown verb ${input.verb} (verbs: ${Object.keys(config.raw.verbs ?? {}).join(", ") || "none"})`);
+    if (to.role === OWNER && from.role === OWNER) throw new HttpError(400, "team: you are the owner; name a role");
+    if (verbName) {
+      const verb = config.raw.verbs?.[verbName];
+      if (!verb) throw new HttpError(400, `team: unknown verb ${verbName} (verbs: ${Object.keys(config.raw.verbs ?? {}).join(", ") || "none"})`);
       if (verb.from && !verb.from.includes(from.role) && from.role !== OWNER) {
-        throw new HttpError(400, `team: only ${verb.from.join(", ")} send ${input.verb}`);
+        throw new HttpError(400, `team: only ${verb.from.join(", ")} send ${verbName}`);
       }
-      if (verb.to && !verb.to.includes(to.role)) throw new HttpError(400, `team: ${input.verb} goes to ${verb.to.join(", ")}, not ${to.role}`);
+      if (verb.to && !verb.to.includes(to.role)) throw new HttpError(400, `team: ${verbName} goes to ${verb.to.join(", ")}, not ${to.role}`);
     }
-    const fromLabel = labelOf(config, from.role, from.instance);
-    const toLabel = labelOf(config, to.role, to.instance);
-    const body = `${input.verb ? `${input.verb} ` : ""}${input.text?.trim() ?? ""}`.trim();
-    const content =
-      `[team] ${fromLabel} → ${toLabel}: ${body}${input.card ? ` (card ${input.card})` : ""}\n` +
-      (from.role === OWNER
-        ? "This is the owner (the human); answer in this session."
-        : `Reply with team_send to "${fromLabel}" only when they need an answer or a result; never just to acknowledge.`);
-    this.inbox.enqueue({ to, kind: "message", content, card: input.card, from: fromLabel });
-    this.changed();
-    const live = to.instance !== undefined ? this.sessions.instance(to.role, to.instance) : this.sessions.ofRole(to.role)[0];
-    if (live) return { status: "delivered", detail: `delivered to ${labelOf(config, live.role, live.instance)}` };
-    const pending = this.inbox.pendingForRole(to.role);
-    return { status: "queued", detail: `no live ${toLabel} session; it gets this when one starts (${pending} pending)` };
+    return to;
   }
 
   // ---- board
@@ -906,7 +996,6 @@ export class Hub {
         whenStopped: r.whenStopped,
       })),
       prefixes: Object.fromEntries(config.roleOfPrefix),
-      verbs: Object.keys(config.raw.verbs ?? {}),
       cards: placed,
       who: this.who(),
       inbox: this.inbox.all().map((i) => ({ ...i, to: labelOf(config, i.to.role, i.to.instance) })),
@@ -930,6 +1019,7 @@ export class Hub {
       crew: [...config.roles.values()].flatMap((r) =>
         Array.from({ length: r.maxInstances }, (_, i) => {
           const label = labelOf(config, r.name, i + 1);
+          const start = this.startOf(r.name, i + 1);
           return {
             label,
             role: r.name,
@@ -937,6 +1027,8 @@ export class Hub {
             branch: worktreeSlot(config, this.root, r.name, i + 1)?.branch,
             lastEvent: this.events.lastBy(label),
             focus: focusOf({ label, role: r.name }, placed, this.events),
+            starting: start && { since: new Date(start.since).toISOString(), detail: this.startDetail(start) },
+            paused: this.paused.since(r.name, i + 1),
           };
         }),
       ),
@@ -1045,16 +1137,19 @@ export class Hub {
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     const plan = this.launchPlan(role, opts);
     const key = `${role}#${plan.instance}`;
-    this.starting.set(key, Date.now());
+    const mark: StartMark = { since: Date.now(), step: "preparing worktree" };
+    this.starting.set(key, mark);
+    this.changed();
     try {
-      return await this.launch(plan);
+      return await this.launch(plan, mark);
     } catch (error) {
-      this.starting.delete(key);
+      if (this.starting.get(key) === mark) this.starting.delete(key);
+      this.changed();
       throw error;
     }
   }
 
-  private async launch(plan: LaunchPlan): Promise<{ detail: string }> {
+  private async launch(plan: LaunchPlan, mark: StartMark): Promise<{ detail: string }> {
     const config = this.requireConfig();
     const role = plan.role;
     const tmux = tmuxPath()!;
@@ -1062,11 +1157,27 @@ export class Hub {
     const slot = worktreeSlot(config, this.root, role, plan.instance);
     if (slot) {
       try {
-        await prepareWorktree(config, this.root, slot);
+        await prepareWorktree(config, this.root, slot, {
+          onWait: (resource) => {
+            mark.waitingFor = resource;
+            this.changed();
+          },
+          onSetup: () => {
+            mark.waitingFor = undefined;
+            mark.step = "setting up worktree";
+            this.changed();
+          },
+        });
       } catch (error) {
         throw new HttpError(500, (error as Error).message);
       }
+      // The slot may have been taken from a terminal while the worktree was prepared.
+      const live = this.sessions.instance(role, plan.instance);
+      if (live) throw new HttpError(409, `team: ${plan.label} is already running (pid ${live.pid})`);
+      if (plan.resumed) this.refuseOpenSession(omp, plan.label, plan.sessionId);
     }
+    mark.waitingFor = undefined;
+    mark.step = "opening omp";
     const s = config.tmuxSession;
     const exists = Bun.spawnSync([tmux, "has-session", "-t", `=${s}`], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
     const where = exists ? ["new-window", "-d", "-t", `${s}:`] : ["new-session", "-d", "-s", s];
@@ -1075,35 +1186,51 @@ export class Hub {
     const args = [omp, "--session-id", plan.sessionId, ...launchModelArgs(this.roleModel(role).model)];
     const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", plan.cwd, ...env, ...args], { stderr: "pipe", stdout: "ignore" });
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
+    mark.launchedAt = Date.now();
+    this.changed();
     const how = plan.resumed ? `resumed session ${plan.sessionId.slice(0, 8)}` : "new session";
     return { detail: `started ${plan.label} (${how}) in tmux session ${s} (tmux attach -t ${s})` };
   }
 
-  /** A slot whose start was launched less than STARTING_MS ago and that has not registered yet. */
-  private isStarting(role: string, instance: number): boolean {
-    const at = this.starting.get(`${role}#${instance}`);
-    return at !== undefined && Date.now() - at < STARTING_MS;
+  /** The slot's start in flight. */
+  private startOf(role: string, instance: number): StartMark | undefined {
+    const mark = this.starting.get(`${role}#${instance}`);
+    return mark && !startExpired(mark) ? mark : undefined;
   }
 
-  /** The first slot of `role` neither live nor starting. */
+  private isStarting(role: string, instance: number): boolean {
+    return this.startOf(role, instance) !== undefined;
+  }
+
+  /** What a start in flight is doing, for the board and the 409 of a second start. */
+  private startDetail(mark: StartMark): string {
+    if (!mark.waitingFor) return mark.step;
+    const held = readLocks(this.requireConfig(), this.root).find((l) => l.resource === mark.waitingFor)?.holders.map((h) => h.label) ?? [];
+    return `waiting for ${mark.waitingFor}${held.length ? `, held by ${held.join(", ")}` : ""}`;
+  }
+
+  /** The first slot of `role` neither live, starting nor paused. */
   private freeSlot(role: string): number | undefined {
     const limit = this.requireConfig().instanceLimit(role);
-    for (let n = 1; n <= limit; n++) if (!this.sessions.instance(role, n) && !this.isStarting(role, n)) return n;
+    for (let n = 1; n <= limit; n++) if (!this.sessions.instance(role, n) && !this.isStarting(role, n) && !this.paused.has({ role, instance: n })) return n;
     return undefined;
   }
 
   /**
-   * Drops start and failure marks older than STARTING_MS and exiting omps that are gone; true when any went (their
+   * Drops expired starts, failure marks older than STARTING_MS and exiting omps that are gone; true when any went (their
    * slots' items may start a session again).
    */
   private settleStarts(): boolean {
     let settled = false;
-    for (const marks of [this.starting, this.wakeFailed]) {
-      for (const [key, at] of marks) {
-        if (Date.now() - at < STARTING_MS) continue;
-        marks.delete(key);
-        settled = true;
-      }
+    for (const [key, mark] of this.starting) {
+      if (!startExpired(mark)) continue;
+      this.starting.delete(key);
+      settled = true;
+    }
+    for (const [key, at] of this.wakeFailed) {
+      if (Date.now() - at < STARTING_MS) continue;
+      this.wakeFailed.delete(key);
+      settled = true;
     }
     for (const [key, pid] of this.exiting) {
       if (this.isAlive(pid)) continue;
@@ -1127,7 +1254,7 @@ export class Hub {
       const limit = this.config.instanceLimit(role);
       for (let n = 1; n <= limit; n++) if (this.isStarting(role, n)) return;
       instance = this.freeSlot(role);
-    } else if (this.sessions.instance(role, instance) || this.isStarting(role, instance)) return;
+    } else if (this.sessions.instance(role, instance) || this.isStarting(role, instance) || this.paused.has({ role, instance })) return;
     if (instance === undefined) return;
     const key = `${role}#${instance}`;
     const failedAt = this.wakeFailed.get(key);
@@ -1139,7 +1266,7 @@ export class Hub {
     const label = labelOf(this.config, role, instance);
     const started = this.startSession(role, { instance });
     // startSession marks the slot before its first await; this keeps the mark for a replaced (stubbed) start too.
-    if (!this.starting.has(key)) this.starting.set(key, Date.now());
+    if (!this.starting.has(key)) this.starting.set(key, { since: Date.now(), launchedAt: Date.now(), step: "opening omp" });
     started.then(
       () => this.changed(),
       (error: unknown) => {
@@ -1181,24 +1308,103 @@ export class Hub {
     return { detail: `stopping ${label} (pid ${live.pid})` };
   }
 
-  /** Starts (or resumes) every crew slot that is not running, one after another; failures are listed, not fatal. */
+  /** Ends the session's turn and withholds its deliveries until `play`; the process and the omp session stay open. */
+  pause(role: string, instance: number): { detail: string } {
+    const label = this.slotLabel(role, instance);
+    this.paused.set(role, instance, true);
+    const live = this.sessions.instance(role, instance);
+    if (live) {
+      // Also for a session the hub believes idle: its turn state may lag.
+      live.control ??= "interrupt";
+      this.sessions.wake(live);
+    }
+    this.inbox.rebalance();
+    this.changed();
+    return { detail: `paused ${label}` };
+  }
+
+  /** Forces an agent on: ends its pause or its stuck turn, opens its session when none runs, and tells it to continue. */
+  async play(role: string, instance: number): Promise<{ detail: string }> {
+    const label = this.slotLabel(role, instance);
+    const live = this.sessions.instance(role, instance);
+    if (live?.ask) throw new HttpError(409, `team: ${label} waits for your answer to its question`);
+    if (live?.stopAt !== undefined) throw new HttpError(409, `team: ${label} is shutting down`);
+    this.paused.set(role, instance, false);
+    if (live) {
+      if (live.busy) live.control = "interrupt";
+      this.continueTurn(role, instance);
+      return { detail: `${label} continues` };
+    }
+    if (this.isStarting(role, instance)) {
+      this.continueTurn(role, instance);
+      return { detail: `${label} continues once it is up` };
+    }
+    const started = this.startSession(role, { instance });
+    // Only with a start under way: a refused one (no tmux) leaves no message behind.
+    if (this.isStarting(role, instance)) this.continueTurn(role, instance);
+    return started;
+  }
+
+  private continueTurn(role: string, instance: number): void {
+    const waiting = this.inbox.all().some((i) => i.content === CONTINUE && i.to.role === role && i.to.instance === instance);
+    if (!waiting) this.inbox.enqueue({ to: { role, instance }, kind: "wake", content: CONTINUE, from: OWNER });
+    const live = this.sessions.instance(role, instance);
+    if (live) this.sessions.wake(live);
+    this.inbox.rebalance();
+    this.changed();
+  }
+
+  private slotLabel(role: string, instance: number): string {
+    const config = this.requireConfig();
+    const limit = config.instanceLimit(role);
+    if (!limit) throw new HttpError(404, `team: unknown role ${role}`);
+    if (!Number.isInteger(instance) || instance < 1 || instance > limit) throw new HttpError(400, `team: ${role} has instances 1–${limit}`);
+    return labelOf(config, role, instance);
+  }
+
+  private slots(): { role: string; instance: number }[] {
+    return [...this.requireConfig().roles.values()].flatMap((r) => Array.from({ length: r.maxInstances }, (_, i) => ({ role: r.name, instance: i + 1 })));
+  }
+
+  /** Pauses every live session. */
+  pauseAll(): { detail: string } {
+    const live = this.sessions.all().filter((s) => !this.paused.has(s));
+    for (const s of live) this.pause(s.role, s.instance);
+    return { detail: live.length ? `paused ${live.length} session${live.length === 1 ? "" : "s"}` : "no session to pause" };
+  }
+
+  /** Plays every slot that is paused, stopped on an error or not running; healthy sessions keep their turn. */
+  playAll(): Promise<{ detail: string }> {
+    const held = this.slots().filter(({ role, instance }) => {
+      const live = this.sessions.instance(role, instance);
+      if (live?.ask) return false;
+      return this.paused.has({ role, instance }) || live?.problem?.kind === "error" || (!live && !this.isStarting(role, instance));
+    });
+    return this.each(held, "resumed", (s) => this.play(s.role, s.instance));
+  }
+
+  /** Runs `fn` for the slots one after another; failures are listed, not fatal. */
+  private async each(slots: { role: string; instance: number }[], done: string, fn: (slot: { role: string; instance: number }) => Promise<unknown>): Promise<{ detail: string }> {
+    if (!slots.length) return { detail: "every session is already running" };
+    const failed: string[] = [];
+    for (const s of slots) {
+      try {
+        await fn(s);
+      } catch (error) {
+        failed.push(`${labelOf(this.requireConfig(), s.role, s.instance)}: ${(error as Error).message}`);
+      }
+    }
+    if (failed.length === slots.length) throw new HttpError(500, `team: no session ${done} (${failed.join("; ")})`);
+    return { detail: [`${done} ${slots.length - failed.length} of ${slots.length} sessions`, ...failed].join("; ") };
+  }
+
+  /** Opens (or resumes) every crew slot that is not running or paused, without starting a turn. */
   async startAll(): Promise<{ detail: string }> {
     const config = this.requireConfig();
     if (!tmuxPath()) throw new HttpError(501, "team: starting sessions from the board needs tmux");
     if (!ompPath()) throw new HttpError(501, "team: omp not found on the hub's PATH");
-    const slots = [...config.roles.values()].flatMap((r) => Array.from({ length: r.maxInstances }, (_, i) => ({ role: r.name, instance: i + 1 })));
-    const idle = slots.filter((s) => !this.sessions.instance(s.role, s.instance) && !this.isStarting(s.role, s.instance));
-    if (!idle.length) return { detail: "every session is already running" };
-    const failed: string[] = [];
-    for (const s of idle) {
-      try {
-        await this.startSession(s.role, { instance: s.instance });
-      } catch (error) {
-        failed.push(`${labelOf(config, s.role, s.instance)}: ${(error as Error).message}`);
-      }
-    }
-    if (failed.length === idle.length) throw new HttpError(500, `team: no session started (${failed.join("; ")})`);
-    return { detail: [`started ${idle.length - failed.length} of ${idle.length} sessions in tmux session ${config.tmuxSession}`, ...failed].join("; ") };
+    const idle = this.slots().filter((s) => !this.sessions.instance(s.role, s.instance) && !this.isStarting(s.role, s.instance) && !this.paused.has(s));
+    return this.each(idle, "started", (s) => this.startSession(s.role, { instance: s.instance }));
   }
 
   /** Asks every live session to stop (each gets SIGTERM after the grace period, as a single stop). */

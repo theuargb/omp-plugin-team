@@ -7,6 +7,8 @@ import { useProject } from "./project.ts";
 
 export type { ActivityItem } from "../../shared/activity.ts";
 export type { CardEvent } from "../../hub/events.ts";
+export type { ChatItem, ChatPage } from "../../hub/chat.ts";
+export type { FileEdit, Turn } from "../../hub/transcript.ts";
 export type { BoardCard, BoardData, CrewSlot } from "../../hub/hub.ts";
 export type { Notice } from "../../hub/notify.ts";
 export type { EnvActionResponse, EnvView } from "../../env/types.ts";

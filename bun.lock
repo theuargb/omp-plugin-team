@@ -13,6 +13,7 @@
         "@isora/core": "0.1.0",
         "@isora/react": "0.1.0",
         "@oh-my-pi/pi-coding-agent": "19.5.1",
+        "@oh-my-pi/pi-utils": "19.5.1",
         "@shadcn/react": "^0.3.1",
         "@tanstack/react-query": "^5.108.7",
         "@tanstack/react-router": "^1.171.0",

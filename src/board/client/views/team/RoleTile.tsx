@@ -1,21 +1,22 @@
-// A crew slot row: state dot, inbox count, the card it is on (else its state or last card action); Start/Resume or
-// Message plus a ⋯ menu on hover. Shared slot helpers (open/close the role pane, Start, team facts).
+// A crew slot row: state dot, inbox count, the card it is on (else its state or last card action); Pause or Play plus
+// a ⋯ menu on hover. Shared slot helpers: session actions, open/close the agent pane, tag in the chat, team facts.
 import { useNavigate } from "@tanstack/react-router";
+import { MoreHorizontalIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 import { type BoardData, type CrewSlot, type WhoEntry } from "@/api.ts";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { NO_TMUX, interruptSession, restartSession, startAllSessions, startSession, stopAllSessions, stopSession } from "@/actions.ts";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { NO_TMUX, crewAction, pauseSession, playSession, restartSession, startSession, stopSession } from "@/actions.ts";
 import { useProject } from "@/project.ts";
 import { ConfirmPopover } from "@/shell/ConfirmPopover.tsx";
-import { localWhen, when } from "@/format.ts";
+import { when } from "@/format.ts";
 import { PageSummary } from "@/shell/PageBar.tsx";
 import { RowActions } from "@/shell/RowActions.tsx";
 import { StatusDot } from "@/shell/StatusDot.tsx";
-import { Time, useNow } from "@/shell/Time.tsx";
+import { Elapsed, Time, useNow } from "@/shell/Time.tsx";
 import { cn } from "@/lib/utils.ts";
 import type { TeamSearch } from "@/search.ts";
-import { cardEventText } from "../../../../shared/activity.ts";
+import { cardAction } from "../../../../shared/activity.ts";
 import { freshMail } from "./CrewChip.tsx";
 
 export interface SlotInfo {
@@ -24,121 +25,169 @@ export interface SlotInfo {
   pending: number;
   kept?: BoardData["roster"][number];
   role?: BoardData["roles"][number];
+  starting?: CrewSlot["starting"];
+  paused?: string;
 }
 
 export function slotInfo(data: BoardData, slot: CrewSlot): SlotInfo {
   const live = data.who.sessions.find((s) => s.label === slot.label);
-  const pending = live ? live.pending : slot.instance === 1 ? (data.who.idleRoles.find((i) => i.role === slot.role)?.pending ?? 0) : 0;
+  // What waits for a role without an instance counts on its first slot.
+  const pending = live ? live.pending : data.inbox.filter((i) => i.to === slot.label || (i.to === slot.role && slot.instance === 1)).length;
   return {
     live,
     pending,
     ask: data.asks.find((a) => a.label === slot.label),
     kept: data.roster.find((e) => e.role === slot.role && e.instance === slot.instance),
     role: data.roles.find((r) => r.name === slot.role),
+    starting: live ? undefined : slot.starting,
+    paused: slot.paused,
   };
 }
 
-/** Start (no kept session), or Resume (the roster keeps one); `New` is offered separately via `NewSessionButton`. */
-export function StartButton({ data, slot, size = "xs", variant = "default" }: { data: BoardData; slot: CrewSlot; size?: "xs" | "sm"; variant?: "default" | "ghost" | "outline" }) {
+/** Opens the slot's session without starting a turn: Start (no kept session), or Resume (the roster keeps one). */
+export function StartButton({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   const project = useProject();
-  const [busy, setBusy] = useState(false);
-  const { kept } = slotInfo(data, slot);
-  const go = async (fresh: boolean) => {
-    setBusy(true);
-    await startSession(project, slot.role, slot.instance, fresh);
-    setBusy(false);
-  };
+  const [busy, run] = useBusy();
+  const { kept, starting } = slotInfo(data, slot);
   return (
     <Button
-      size={size}
-      variant={variant}
-      disabled={!data.tmux || busy}
-      title={!data.tmux ? NO_TMUX : kept ? `resume session ${kept.sessionId.slice(0, 8)} from ${when(kept.at)}` : undefined}
-      onClick={(e) => {
-        e.stopPropagation();
-        void go(false);
-      }}
+      size="sm"
+      variant="outline"
+      disabled={!data.tmux || busy || !!starting}
+      title={!data.tmux ? NO_TMUX : (starting?.detail ?? (kept ? `resume session ${kept.sessionId.slice(0, 8)} from ${when(kept.at)}, without starting a turn` : "open a session, without starting a turn"))}
+      onClick={run(() => startSession(project, slot.role, slot.instance, false))}
     >
-      {kept ? "Resume" : "Start"}
+      {starting ? "Starting…" : kept ? "Resume only" : "Start only"}
     </Button>
   );
 }
 
-export function NewSessionButton({ data, slot, size = "xs" }: { data: BoardData; slot: CrewSlot; size?: "xs" | "sm" }) {
+export function NewSessionButton({ data, slot }: { data: BoardData; slot: CrewSlot }) {
   const project = useProject();
-  const [busy, setBusy] = useState(false);
-  const { kept } = slotInfo(data, slot);
-  if (!kept) return null;
+  const [busy, run] = useBusy();
+  const { kept, starting } = slotInfo(data, slot);
+  if (!kept || starting) return null;
   return (
     <Button
-      size={size}
+      size="sm"
       variant="outline"
       disabled={!data.tmux || busy}
       title={data.tmux ? `start a new session for ${kept.label}` : NO_TMUX}
-      onClick={async () => {
-        setBusy(true);
-        await startSession(project, slot.role, slot.instance, true);
-        setBusy(false);
-      }}
+      onClick={run(() => startSession(project, slot.role, slot.instance, true))}
     >
-      New
+      New session
     </Button>
   );
 }
 
-/** Interrupt / Restart / Stop of a live session (the role pane's session tab). */
-export function SessionControls({ data, slot, live }: { data: BoardData; slot: CrewSlot; live: WhoEntry }) {
-  const project = useProject();
-  const [busy, setBusy] = useState<string | null>(null);
-  const run = (name: string, fn: () => Promise<boolean>) => async () => {
-    setBusy(name);
+function useBusy(): [boolean, (fn: () => Promise<boolean>) => () => void] {
+  const [busy, setBusy] = useState(false);
+  const run = (fn: () => Promise<boolean>) => async () => {
+    setBusy(true);
     await fn();
-    setBusy(null);
+    setBusy(false);
   };
+  return [busy, (fn) => () => void run(fn)()];
+}
+
+/** Why Play is off for the slot, else what it does there. */
+function playState(data: BoardData, info: SlotInfo): { off?: string; does: string } {
+  const state = slotStatus(info);
+  if (info.ask) return { off: "answer its question first", does: "" };
+  if (info.live) return { does: state === "working" || state === "retrying" ? "Interrupt and continue" : "Continue" };
+  if (!info.starting && !data.tmux) return { off: NO_TMUX, does: "" };
+  return { does: info.starting ? "Continue once it is up" : info.kept ? "Resume the session and continue" : "Start a session and continue" };
+}
+
+/** Forces the agent on: after a pause, an error, a rate limit or a restart. */
+export function PlayButton({ data, slot, label, ...props }: { data: BoardData; slot: CrewSlot; label?: string } & Pick<React.ComponentProps<typeof Button>, "size" | "variant">) {
+  const project = useProject();
+  const [busy, run] = useBusy();
+  const { off, does } = playState(data, slotInfo(data, slot));
+  return (
+    <Button size="icon-xs" variant="outline" {...props} disabled={busy || !!off} aria-label={`Play ${slot.label}`} title={off ?? does} onClick={run(() => playSession(project, slot.role, slot.instance))}>
+      <PlayIcon /> {label}
+    </Button>
+  );
+}
+
+/** Ends the agent's work and holds its messages back until Play; the process stays. */
+export function PauseButton({ slot, label, ...props }: { slot: CrewSlot; label?: string } & Pick<React.ComponentProps<typeof Button>, "size" | "variant">) {
+  const project = useProject();
+  const [busy, run] = useBusy();
+  return (
+    <Button
+      size="icon-xs"
+      variant="outline"
+      {...props}
+      disabled={busy || !!slot.paused}
+      aria-label={`Pause ${slot.label}`}
+      title="End its turn and hold its messages until Play; the session stays open"
+      onClick={run(() => pauseSession(project, slot.role, slot.instance))}
+    >
+      <PauseIcon /> {label}
+    </Button>
+  );
+}
+
+/** Restart / Shut down of a live session (the agent pane's session tab). */
+export function SessionControls({ data, slot }: { data: BoardData; slot: CrewSlot }) {
+  const project = useProject();
+  const [busy, run] = useBusy();
   return (
     <>
-      <Button size="sm" variant="outline" disabled={!live.busy || busy !== null} title={live.busy ? "end the current turn" : "idle"} onClick={run("interrupt", () => interruptSession(project, slot.role, slot.instance))}>
-        Interrupt
+      <Button size="sm" variant="outline" disabled={!data.tmux || busy} title={data.tmux ? "close, then resume the same session" : NO_TMUX} onClick={run(() => restartSession(project, slot.role, slot.instance))}>
+        Restart
       </Button>
-      <Button size="sm" variant="outline" disabled={!data.tmux || busy !== null} title={data.tmux ? "stop, then resume the same session" : NO_TMUX} onClick={run("restart", () => restartSession(project, slot.role, slot.instance))}>
-        {busy === "restart" ? "Restarting…" : "Restart"}
-      </Button>
-      <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" onConfirm={run("stop", () => stopSession(project, slot.role, slot.instance))}>
-        <Button size="sm" variant="destructive" disabled={busy !== null}>
-          Stop
+      <ConfirmPopover title={`Shut down ${slot.label}? Its omp process ends; the session can be resumed.`} action="Shut down" onConfirm={run(() => stopSession(project, slot.role, slot.instance))}>
+        <Button size="sm" variant="destructive" disabled={busy}>
+          Shut down
         </Button>
       </ConfirmPopover>
     </>
   );
 }
 
-/** Start every slot that is not running / stop every live session (Team and Town). */
+/** Play all / Pause all, and the whole crew's sessions in the menu (Team and Town). */
 export function CrewBulkActions({ data }: { data: BoardData }) {
   const project = useProject();
-  const [busy, setBusy] = useState(false);
+  const [busy, run] = useBusy();
+  const [stopOpen, setStopOpen] = useState(false);
   const live = data.who.sessions.length;
-  const offline = data.crew.length - live;
-  const run = (fn: () => Promise<boolean>) => async () => {
-    setBusy(true);
-    await fn();
-    setBusy(false);
-  };
+  const states = data.crew.map((slot) => slotStatus(slotInfo(data, slot)));
+  const offline = states.filter((s) => s === "offline").length;
+  const held = states.filter((s) => s === "offline" || s === "paused" || s === "error").length;
+  const running = data.crew.filter((slot) => !slot.paused && data.who.sessions.some((s) => s.label === slot.label)).length;
   return (
-    <div className="flex items-center gap-1">
+    <div className="relative flex items-center gap-1">
       <Button
         size="xs"
         variant="outline"
-        disabled={!data.tmux || busy || offline === 0}
-        title={!data.tmux ? NO_TMUX : `start or resume ${offline} slot${offline === 1 ? "" : "s"} in tmux session “${data.tmuxSession}”`}
-        onClick={run(() => startAllSessions(project))}
+        disabled={busy || held === 0}
+        title={held ? `continue ${held} paused, failed or closed agent${held === 1 ? "" : "s"}; working ones are left alone` : "every agent is on"}
+        onClick={run(() => crewAction(project, "play-all"))}
       >
-        {busy ? "Starting…" : "Start all"}
+        <PlayIcon /> Play all
       </Button>
-      <ConfirmPopover title={`Stop all ${live} running session${live === 1 ? "" : "s"}?`} action="Stop all" onConfirm={run(() => stopAllSessions(project))}>
-        <Button size="xs" variant="outline" disabled={busy || live === 0}>
-          Stop all
-        </Button>
+      <Button size="xs" variant="outline" disabled={busy || running === 0} title="end every turn and hold messages; the sessions stay open" onClick={run(() => crewAction(project, "pause-all"))}>
+        <PauseIcon /> Pause all
+      </Button>
+      <ConfirmPopover title={`Shut down all ${live} running session${live === 1 ? "" : "s"}?`} action="Shut down all" open={stopOpen} onOpenChange={setStopOpen} onConfirm={run(() => crewAction(project, "stop-all"))}>
+        <button type="button" tabIndex={-1} aria-hidden className="pointer-events-none absolute inset-0" />
       </ConfirmPopover>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="More crew actions" />}>
+          <MoreHorizontalIcon />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-60">
+          <DropdownMenuItem disabled={busy || !data.tmux || offline === 0} title={data.tmux ? undefined : NO_TMUX} onClick={run(() => crewAction(project, "start-all"))}>
+            Start all without a turn
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={busy || live === 0} onClick={() => setStopOpen(true)}>
+            Shut down all…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
@@ -147,15 +196,17 @@ export function CrewBulkActions({ data }: { data: BoardData }) {
 export type Base = "/team" | "/town";
 
 export function openSlot(navigate: ReturnType<typeof useNavigate>, base: Base, role: string, i: number, tab: TeamSearch["tab"] = "session") {
-  const search = { i, tab };
-  // Team keeps its card filters across slot changes.
-  if (base === "/team") void navigate({ to: "/team/$role", params: { role }, search: (s) => ({ ...s, ...search }) });
-  else void navigate({ to: "/town/$role", params: { role }, search });
+  void navigate({ to: `${base}/$role`, params: { role }, search: { i, tab } });
 }
 
 export function closeSlot(navigate: ReturnType<typeof useNavigate>, base: Base) {
-  if (base === "/team") void navigate({ to: "/team", search: true });
-  else void navigate({ to: "/town" });
+  void navigate({ to: base });
+}
+
+/** Tags `label` in the team chat's message box; on Team the open agent pane stays. */
+export function tagInChat(navigate: ReturnType<typeof useNavigate>, base: Base, label: string) {
+  if (base === "/team") void navigate({ to: ".", search: (s: Record<string, unknown>) => ({ ...s, to: label }), replace: true });
+  else void navigate({ to: "/team", search: { to: label } });
 }
 
 /** `8 roles · 6 live · 2 working · 3 pending · 1 locks held`, zero counts left out. */
@@ -163,9 +214,10 @@ export function teamFacts(data: BoardData): string {
   const live = data.who.sessions.length;
   const asking = data.asks.length;
   const working = data.who.sessions.filter((s) => s.busy && !data.asks.some((a) => a.label === s.label)).length;
+  const paused = data.crew.filter((c) => c.paused).length;
   const pending = data.who.sessions.reduce((n, s) => n + s.pending, 0) + data.who.idleRoles.reduce((n, r) => n + r.pending, 0);
   const held = data.locks.filter((l) => l.holders.length > 0).length;
-  return [`${data.roles.length} roles`, live && `${live} live`, asking && `${asking} waiting for you`, working && `${working} working`, pending && `${pending} pending`, held && `${held} locks held`]
+  return [`${data.roles.length} roles`, live && `${live} live`, asking && `${asking} waiting for you`, working && `${working} working`, paused && `${paused} paused`, pending && `${pending} pending`, held && `${held} locks held`]
     .filter(Boolean)
     .join(" · ");
 }
@@ -174,30 +226,58 @@ export function TeamSummary({ data }: { data: BoardData }) {
   return <PageSummary>{teamFacts(data)}</PageSummary>;
 }
 
-/** Compact duration since `since` ("45s", "12m", "3h"), title = exact time. */
-export function Elapsed({ since }: { since: string }) {
-  const now = useNow();
-  const s = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
-  const text = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+export type SlotState = "offline" | "starting" | "asking" | "paused" | "retrying" | "error" | "working" | "idle";
+
+export function slotStatus(info: SlotInfo): SlotState {
+  if (info.ask) return "asking";
+  if (info.paused) return "paused";
+  if (!info.live) return info.starting ? "starting" : "offline";
+  return info.live.problem?.kind ?? (info.live.busy ? "working" : "idle");
+}
+
+/** What a start in flight is doing or waiting for, and for how long. */
+export function StartProgress({ starting }: { starting: NonNullable<SlotInfo["starting"]> }) {
   return (
-    <span title={localWhen(since)} className="tabular-nums">
-      {text}
-    </span>
+    <>
+      {starting.detail} · <Elapsed since={starting.since} />
+    </>
   );
 }
 
-export function slotStatus(info: SlotInfo): "offline" | "asking" | "working" | "idle" {
-  return !info.live ? "offline" : info.ask ? "asking" : info.live.busy ? "working" : "idle";
+/** What a paused agent's session is doing. */
+function PauseProgress({ info }: { info: SlotInfo }) {
+  if (info.live?.busy) return <>ending its turn</>;
+  return (
+    <>
+      <Elapsed since={info.paused!} />
+      {!info.live && !info.starting && " · not running"}
+    </>
+  );
 }
 
 export function SlotStatus({ info }: { info: SlotInfo }) {
   const state = slotStatus(info);
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="flex min-w-0 items-center gap-1.5">
       <StatusDot state={state} />
       {state === "working" && info.live?.busySince && (
         <span className="text-muted-foreground">
           for <Elapsed since={info.live.busySince} />
+        </span>
+      )}
+      {state === "paused" && (
+        <span className="text-muted-foreground">
+          <PauseProgress info={info} />
+        </span>
+      )}
+      {info.starting && (
+        <span className="text-muted-foreground">
+          <StartProgress starting={info.starting} />
+        </span>
+      )}
+      {info.live?.problem && state !== "paused" && (
+        <span className="min-w-0 truncate text-muted-foreground" title={info.live.problem.text}>
+          {info.live.problem.text}
         </span>
       )}
     </span>
@@ -233,7 +313,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="w-5 shrink-0 text-center leading-none">{info.role?.emoji ?? "•"}</span>
         <span className={cn("min-w-0 truncate font-mono font-medium", state === "offline" && "text-muted-foreground")}>{slot.label}</span>
-        <span title={state === "offline" ? "not running" : state}>
+        <span title={state === "offline" ? "not running" : (info.starting?.detail ?? state)}>
           <StatusDot state={state} label={null} />
         </span>
         {state === "offline" && info.role?.whenStopped === "start" && (
@@ -255,40 +335,48 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
         <div className="absolute top-1 right-1 rounded-md group-focus-within/row:bg-background group-hover/row:bg-background">
           <RowActions
             primary={
-              info.live ? (
-                <>
-                  <ConfirmPopover title={`Stop ${slot.label}?`} action="Stop" open={stopOpen} onOpenChange={setStopOpen} onConfirm={() => void stopSession(project, slot.role, slot.instance)}>
-                    <button type="button" tabIndex={-1} aria-hidden className="size-0 p-0" />
-                  </ConfirmPopover>
-                  <Button size="xs" variant="outline" onClick={() => go("message")}>
-                    Message
-                  </Button>
-                </>
-              ) : (
-                <StartButton data={data} slot={slot} variant="outline" />
-              )
+              <>
+                <ConfirmPopover
+                  title={`Shut down ${slot.label}? Its omp process ends; the session can be resumed.`}
+                  action="Shut down"
+                  open={stopOpen}
+                  onOpenChange={setStopOpen}
+                  onConfirm={() => void stopSession(project, slot.role, slot.instance)}
+                >
+                  <button type="button" tabIndex={-1} aria-hidden className="size-0 p-0" />
+                </ConfirmPopover>
+                {state === "working" || state === "asking" ? <PauseButton slot={slot} /> : <PlayButton data={data} slot={slot} />}
+              </>
             }
             menu={
               <>
-                {info.live && (
+                <DropdownMenuItem onClick={() => tagInChat(navigate, base, slot.label)}>Message</DropdownMenuItem>
+                {state === "working" ? (
+                  <DropdownMenuItem onClick={() => void playSession(project, slot.role, slot.instance)}>Interrupt and continue</DropdownMenuItem>
+                ) : (
+                  !slot.paused && state !== "asking" && <DropdownMenuItem onClick={() => void pauseSession(project, slot.role, slot.instance)}>Pause</DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                {info.live ? (
                   <>
-                    <DropdownMenuItem disabled={!info.live.busy} onClick={() => void interruptSession(project, slot.role, slot.instance)}>
-                      Interrupt turn
-                    </DropdownMenuItem>
                     <DropdownMenuItem disabled={!data.tmux} title={data.tmux ? undefined : NO_TMUX} onClick={() => void restartSession(project, slot.role, slot.instance)}>
                       Restart
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setStopOpen(true)}>Stop…</DropdownMenuItem>
-                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={() => setStopOpen(true)}>Shut down…</DropdownMenuItem>
                   </>
+                ) : (
+                  <DropdownMenuItem disabled={!data.tmux || !!info.starting} title={data.tmux ? undefined : NO_TMUX} onClick={() => void startSession(project, slot.role, slot.instance, false)}>
+                    {info.kept ? "Resume" : "Start"} without a turn
+                  </DropdownMenuItem>
                 )}
                 {info.kept && !info.live && (
-                  <DropdownMenuItem disabled={!data.tmux} onClick={() => void startSession(project, slot.role, slot.instance, true)}>
+                  <DropdownMenuItem disabled={!data.tmux || !!info.starting} onClick={() => void startSession(project, slot.role, slot.instance, true)}>
                     New session
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem onClick={() => go("message")}>Message</DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => go("inbox")}>Inbox</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => go("prompt")}>Edit prompt</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => go("contract")}>Contract</DropdownMenuItem>
               </>
             }
@@ -298,6 +386,16 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
       <div className="min-w-0 truncate pl-[26px] text-xs text-muted-foreground">
         {info.ask ? (
           <span className="text-warn">Waiting for you · {info.ask.fields[0].question}</span>
+        ) : state === "paused" ? (
+          <>
+            paused · <PauseProgress info={info} />
+          </>
+        ) : info.live?.problem ? (
+          <span className={state === "error" ? "text-fail" : "text-warn"} title={info.live.problem.text}>
+            {info.live.problem.text}
+          </span>
+        ) : info.starting ? (
+          <StartProgress starting={info.starting} />
         ) : focus ? (
           <>
             on <span className="font-mono">{focus.id}</span> · {focus.status}
@@ -314,7 +412,7 @@ export function CrewRow({ data, slot, selected, highlighted, base }: { data: Boa
           </>
         ) : slot.lastEvent ? (
           <>
-            {cardEventText(slot.lastEvent)} · <Time at={slot.lastEvent.at} />
+            <Elapsed since={slot.lastEvent.at} /> ago · <span className="font-mono">{slot.lastEvent.id}</span> {cardAction(slot.lastEvent)}
           </>
         ) : state === "offline" ? (
           "not running"

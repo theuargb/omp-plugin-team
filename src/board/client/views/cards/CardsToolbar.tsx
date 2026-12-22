@@ -1,5 +1,5 @@
 // The Cards/Board/Workflow toolbar: one Filter menu (facets as submenus) whose choices show as removable chips, a
-// "waiting on you" toggle, the search box, the page's summary, its Display menu (list) and New card.
+// "waiting on you" toggle, the search box, the card count, its Display menu (list) and New card.
 import { BellIcon, ListFilterIcon, PlusIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { BoardCard, BoardData } from "@/api.ts";
 import { setNewCardOpen } from "@/actions.ts";
@@ -58,19 +58,16 @@ export function CardsToolbar({
   setSearch,
   display,
   tools,
-  summary,
 }: {
   data: BoardData;
   search: CardsSearch;
   /** Cards after the filters. */
   shown: BoardCard[];
   setSearch: (patch: Partial<CardsSearch>) => void;
-  /** The list's Display menu (group by, properties); absent on Board/Team. */
+  /** The list's Display menu (group by, properties); absent on Board and Workflow. */
   display?: React.ReactNode;
   /** The page's own controls after the search box. */
   tools?: React.ReactNode;
-  /** The page's facts before the card count. */
-  summary?: React.ReactNode;
 }) {
   const shapes = useStatusShapes(data);
   const facets: Facet[] = ["status", "next", "assignee", "prefix"];
@@ -142,7 +139,6 @@ export function CardsToolbar({
       <SearchBox value={search.q} onChange={(q) => setSearch({ q })} placeholder="Search cards" />
       {tools}
       <PageSummary>
-        {summary && <span>{summary} ·</span>}
         {filtered ? `${shown.length} of ${data.cards.length} cards` : `${data.cards.length} cards`}
       </PageSummary>
       {display}

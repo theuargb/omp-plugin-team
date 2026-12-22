@@ -29,7 +29,7 @@ const KEEP_ACKED = 500;
 /** Items kept for the board's message lane, acked or not. */
 const RECENT_ITEMS = 100;
 
-function readLines<T>(path: string): T[] {
+export function readLines<T>(path: string): T[] {
   if (!existsSync(path)) return [];
   const out: T[] = [];
   for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -50,12 +50,18 @@ export class Inbox {
   /** The newest RECENT_ITEMS items, oldest first, and who took (acked) them. */
   private recent: InboxItem[] = [];
   private taken = new Map<string, Taken>();
+  /** Item id → key of the session that was handed it and has not acked it yet. */
+  private offered = new Map<string, string>();
 
-  /** `onStranded`: an item was placed (enqueue, rebalance) with no live session to take it. */
+  /**
+   * `onStranded`: an item was placed (enqueue, rebalance) with no live session to take it. `isPaused`: the slot's
+   * session takes nothing now.
+   */
   constructor(
     private readonly sessions: Sessions,
     private readonly files?: { inbox: string; acks: string },
     private readonly onStranded?: (item: InboxItem) => void,
+    private readonly isPaused: (slot: { role: string; instance: number }) => boolean = () => false,
   ) {
     if (!files) return;
     mkdirSync(dirname(files.inbox), { recursive: true });
@@ -82,7 +88,10 @@ export class Inbox {
     return item;
   }
 
-  /** Who gets the item now: its instance, or the best live session of the role (idle, fewest pending, lowest instance). */
+  /**
+   * Who gets the item now: its instance, or the best live session of the role that is not paused (idle, fewest pending,
+   * lowest instance). With every live one paused it waits.
+   */
   private deliver(item: InboxItem): Session | undefined {
     if (item.to.instance !== undefined) {
       const target = this.sessions.instance(item.to.role, item.to.instance);
@@ -90,11 +99,13 @@ export class Inbox {
       else this.onStranded?.(item);
       return target;
     }
-    const candidates = this.sessions.ofRole(item.to.role);
-    if (!candidates.length) {
+    const live = this.sessions.ofRole(item.to.role);
+    if (!live.length) {
       this.onStranded?.(item);
       return undefined;
     }
+    const candidates = live.filter((s) => !this.isPaused(s));
+    if (!candidates.length) return undefined;
     const score = (s: Session) => [s.busy ? 1 : 0, this.forSession(s).length, s.instance];
     candidates.sort((a, b) => {
       const [x, y] = [score(a), score(b)];
@@ -106,7 +117,7 @@ export class Inbox {
     return target;
   }
 
-  /** Re-places pool items whose session is gone (or never had one); reports items of a stopped instance as stranded. */
+  /** Re-places pool items whose session is gone or paused (or never had one); reports items of a stopped instance as stranded. */
   rebalance(): void {
     for (const item of this.pending.values()) {
       if (item.to.instance !== undefined) {
@@ -114,7 +125,8 @@ export class Inbox {
         continue;
       }
       const key = this.assigned.get(item.id);
-      if (key && this.sessions.all().some((s) => s.key === key)) continue;
+      // What a paused session was already handed stays its own.
+      if (key && this.sessions.all().some((s) => s.key === key && (!this.isPaused(s) || this.offered.get(item.id) === key))) continue;
       this.assigned.delete(item.id);
       this.deliver(item);
     }
@@ -142,7 +154,9 @@ export class Inbox {
         this.assigned.set(item.id, session.key);
       }
     }
-    return this.forSession(session);
+    const items = this.forSession(session);
+    for (const item of items) this.offered.set(item.id, session.key);
+    return items;
   }
 
   ack(session: Session, ids: string[]): void {
@@ -151,6 +165,7 @@ export class Inbox {
     for (const id of ids) {
       if (!this.pending.delete(id)) continue;
       this.assigned.delete(id);
+      this.offered.delete(id);
       if (this.recent.some((i) => i.id === id)) this.taken.set(id, { instance: session.instance, at });
       lines.push(JSON.stringify({ id, sessionId: session.sessionId, instance: session.instance, at }) + "\n");
     }

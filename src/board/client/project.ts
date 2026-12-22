@@ -63,5 +63,5 @@ const OVERVIEW = ["/cards", "/team", "/town"];
 export function useSelectProject() {
   const switchProject = useSwitchProject();
   const top = useRouterState({ select: (s) => `/${s.location.pathname.split("/")[1] ?? ""}` });
-  return (id: string) => switchProject(id, id === ALL && !OVERVIEW.includes(top) ? "/town" : top);
+  return (id: string) => switchProject(id, id === ALL && !OVERVIEW.includes(top) ? "/town" : top, undefined, top === "/sources" ? { file: undefined } : undefined);
 }

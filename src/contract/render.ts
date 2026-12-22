@@ -98,6 +98,7 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
       `- Cards live in the tracker (\`${config.trackerDir}\`). Change them ONLY with the team tools: \`team_card_create\`, \`team_card_move\`, \`team_card_comment\`, \`team_card_update\`. Read them with \`team_card_get\`, \`team_card_list\`, \`team_queue\`.`,
       `- Never edit, write, move or delete files under \`${config.trackerDir}\` with file tools or shell commands; such calls are blocked.`,
       "- Reach other roles with `team_send` (to = a role, or `role#N` for one instance). Never use `agent://peers` or `write agent://<pid>` to reach a role. A role with no live session gets the message when it starts.",
+      "- The owner (the human) reads the team chat: what you end a turn with shows there. Send `team_send` to `owner` only for a question, a decision or a result that needs them; it notifies them.",
       "- Every status change needs a note (why: commit sha, superseding id, reason). The tools stamp `by`/`at` for you.",
       "- Change the card status in the same turn as the message that announces it.",
       "- `[cards]` messages are wake-ups from the board; a message about a card you already got is the same task, not a second one.",

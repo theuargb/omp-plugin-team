@@ -1,5 +1,5 @@
 // Board client: the Cards and Board pages. They share the card filters (URL search, remembered in localStorage) and
-// the toolbar with the Team page; Cards and Board open the card pane beside them. Every change goes through the
+// the toolbar with the Workflow page; Cards and Board open the card pane beside them. Every change goes through the
 // workflow engine as `owner`.
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo } from "react";
@@ -17,7 +17,7 @@ import { FILTER_KEYS, type Filters, hasFilters, NO_FILTERS, useStored, visible }
 import { NewCardDialog } from "./NewCardDialog.tsx";
 
 const STORE = "omp-team.cards.search";
-type Base = "/cards" | "/board" | "/team";
+type Base = "/cards" | "/board" | "/workflow";
 
 /** Filters from the URL (restored from the last visit when the URL has none) and the cards they let through. */
 export function useCards(base: Base) {

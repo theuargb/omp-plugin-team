@@ -1,7 +1,8 @@
 // The board API of a real hub process: live feed, card history, prompts, reports, session start.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { SourceEntry, SourcePage } from "../src/hub/sources.ts";
 import { card, fixtureRoot, spawnHub } from "./helpers.ts";
 
 let root: string;
@@ -9,13 +10,13 @@ let base: string;
 let project: string;
 let proc: ReturnType<typeof Bun.spawn>;
 
-async function api(method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+async function api<T = Record<string, unknown>>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> {
   const res = await fetch(`${base}api/p/${project}/${path}`, {
     method,
     headers: { origin: base.replace(/\/$/, ""), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  return { status: res.status, json: (await res.json()) as T };
 }
 
 /** Polls the hub's state (it ticks every 2 s in its own process); fake timers cannot drive another process. */
@@ -46,6 +47,32 @@ afterAll(() => {
 });
 
 describe("board API", () => {
+  test("Sources lists hidden folders and reads full text across UTF-8 page boundaries", async () => {
+    const dir = join(root, ".source");
+    mkdirSync(dir);
+    const text = "x".repeat(128 * 1024 - 1) + "猫\nlast line";
+    writeFileSync(join(dir, "a #?.ts"), text);
+    expect((await api<SourceEntry[]>("GET", "sources")).json).toContainEqual({ name: ".source", kind: "folder" });
+    expect((await api<SourceEntry[]>("GET", "sources?path=.source")).json).toEqual([{ name: "a #?.ts", kind: "file" }]);
+    const path = `sources?file&path=${encodeURIComponent(".source/a #?.ts")}`;
+    const first = (await api<SourcePage>("GET", path)).json;
+    const last = (await api<SourcePage>("GET", `${path}&offset=${first.next}`)).json;
+    expect(`${first.text}${last.text}`).toBe(text);
+    expect(last.next).toBeNull();
+    writeFileSync(join(dir, "binary"), Buffer.from([0, 1]));
+    expect((await api("GET", "sources?file&path=.source/binary")).json.text).toBeNull();
+  });
+
+  test("Sources refuses writes, traversal and links to files or folders", async () => {
+    symlinkSync(root, join(root, "alias"));
+    symlinkSync(join(root, ".agents/team.jsonc"), join(root, "config-link"));
+    for (const path of ["../outside", "/etc/passwd", "alias/.agents/team.jsonc", "config-link"]) {
+      expect([400, 403]).toContain((await api("GET", `sources?file&path=${encodeURIComponent(path)}`)).status);
+    }
+    expect((await api("GET", "sources?path=alias")).status).toBe(403);
+    expect((await api("POST", "sources?file&path=.agents/team.jsonc", { text: "" })).status).toBe(404);
+    expect((await fetch(`${base}api/p/${project}/sources`, { headers: { origin: "https://example.org" } })).status).toBe(403);
+  });
   test("the live feed sends a change on connect and after a message", async () => {
     const abort = new AbortController();
     const res = await fetch(`${base}api/events`, { signal: abort.signal });
@@ -126,9 +153,9 @@ describe("board API", () => {
 
   test("a card move leads the activity feed", async () => {
     expect((await api("POST", "cards/move", { id: "T-0001", to: "open", note: "owner: back" })).status).toBe(200);
-    const items = (await api("GET", "activity")).json.items as { kind: string; ref?: string; text: string }[];
+    const items = (await api("GET", "activity")).json.items as { kind: string; ref?: string; action: string }[];
     expect(items[0]).toMatchObject({ kind: "card", ref: "T-0001" });
-    expect(items[0]!.text).toContain("move in-progress → open");
+    expect(items[0]!.action).toBe("moved in-progress → open");
   });
 
   test("the board carries the workflow graph and one crew slot per role instance", async () => {
