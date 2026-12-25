@@ -106,7 +106,7 @@ export function EnvFacts({ env: e, className }: { env: EnvView; className?: stri
           <TooltipTrigger render={<div className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", className)} />}>
             <LockIcon className="size-3 shrink-0" />
             <span className="truncate">
-              held by {e.hold.by} until <Time at={e.hold.until} />
+              {e.hold.turn ? "turn of" : "held by"} {e.hold.holders.map((h) => h.label).join(", ")} until <Time at={e.hold.until} />
             </span>
           </TooltipTrigger>
           <TooltipContent>{e.hold.reason}</TooltipContent>

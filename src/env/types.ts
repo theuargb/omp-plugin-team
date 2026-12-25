@@ -41,21 +41,25 @@ export interface EnvSource {
   dirty: boolean;
 }
 
-export interface EnvHold {
-  by: string;
-  role: string;
-  instance: number;
-  reason: string;
-  since: string;
-  until: string;
-  /** The holder's session went away at this time (released 2 min later). */
-  goneSince?: string;
-}
-
 export interface EnvRequester {
   label: string;
   role: string;
   instance: number;
+}
+
+export interface EnvHolder extends EnvRequester {
+  /** Its session went away at this time (dropped 2 min later). */
+  goneSince?: string;
+}
+
+/** Others' changes to the copy queue until every holder released it or `until` passed. */
+export interface EnvHold {
+  holders: EnvHolder[];
+  reason: string;
+  since: string;
+  until: string;
+  /** Given by the hub with a finished op, not asked for. */
+  turn?: true;
 }
 
 export interface EnvOp {

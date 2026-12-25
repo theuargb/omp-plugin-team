@@ -19,6 +19,7 @@ A **worktree** is a persistent git checkout per role instance, so several agents
 | `tasks` | `name → task` |
 | `access` | `action → [roles]`; keys `start`, `stop`, `restart`, `hold`, `run`, `run:<task>`. A missing key = every role. The owner may always act |
 | `holdMinutes` | 1–1440, default 240 |
+| `turnMinutes` | 1–240: whoever a start, restart or task was for keeps a shared copy this long once it is ready (Turns below). Absent: no turns |
 
 Service:
 
@@ -76,7 +77,13 @@ stops the services first.
 - A hold placed while another role's op is waiting puts that op back in the queue; it keeps its place in line for the
   lock. The commit it serves is read when it gets the locks.
 - `hold` blocks other roles' changes: they queue until `release`, the hold expires (`holdMinutes`), or the holder's
-  session is gone for 2 minutes. Re-holding extends. Only the holder or the owner releases. The owner is never blocked.
+  session is gone for 2 minutes. Re-holding extends; while others wait, only up to `holdMinutes` after the hold (or the
+  turn before it) began. Only the holder or the owner releases. The owner is never blocked.
+- **Turns** (`turnMinutes`): a finished `start`, `restart` or task holds the copy for everyone who asked for it, and the
+  result says for how long and who is next. `release` gives it up early (each holder for itself), `hold` turns it into a
+  hold. A holder's own restarts run at once; while others wait they don't renew the turn, but the start-up time is
+  added back. A `start` from the checkout it already serves shares the running turn without a restart. Holders are told
+  when someone starts to wait, and when their turn ran out and the next op starts.
 - A service that exits while `running` becomes `failed`; the owner is notified, and the holder gets an `[env]` message
   with the log tail.
 - Status and logs are free for everyone.

@@ -33,6 +33,7 @@ describe("contract handbook", () => {
     expect(qa).not.toContain("## Your checkout");
     expect(qa).toContain("You may: start, stop, restart, run, hold.");
     expect(qa).toContain("defaults to your checkout (main)");
+    expect(qa).not.toContain("the copy is yours");
   });
 
   test("a missing handbook is named, not fatal", () => {

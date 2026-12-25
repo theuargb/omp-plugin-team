@@ -183,6 +183,7 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
 
   if (config.environments.size) {
     const checkout = slot?.label ?? "main";
+    const turnMs = Math.max(...[...config.environments.values()].map((e) => e.turnMs ?? 0));
     out.push(
       [
         "## Environments",
@@ -190,6 +191,11 @@ export function renderContract(config: CompiledConfig, root: string, actor: Acto
         "`team_env` shows state; `team_env_logs` the logs; `team_env_action` acts. Start/restart/stop/run return at once; the result arrives as an `[env]` message (or inline with `wait`).",
         `\`from\` defaults to your checkout (${checkout}); a shared copy serves one checkout at a time.`,
         `A hold (hold/release) makes other roles' changes queue until release or ${Math.round(Math.max(...[...config.environments.values()].map((e) => e.holdMs)) / 60_000)} min; queued restarts of the same checkout run once.`,
+        ...(turnMs
+          ? [
+              `When a start, restart or task you asked for is done, the copy is yours for ${turnMs / 60_000} min. Release it as soon as you are done; hold it to keep it longer. To look at the checkout it already serves, use start: you share the turn.`,
+            ]
+          : []),
       ].join("\n"),
     );
   }

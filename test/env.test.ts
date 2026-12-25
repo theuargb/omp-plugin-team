@@ -237,6 +237,135 @@ describe("waiting for a lock", () => {
   });
 });
 
+describe("turns", () => {
+  const FLOWS = actor("business");
+  const MIN = 60_000;
+  const dev = (e: Environments) => e.list()[0];
+  const holders = (e: Environments) => dev(e).hold?.holders.map((h) => h.label);
+  const told = (role: string, text: string) => delivered.filter((d) => d.to.role === role && d.content.includes(text));
+
+  /** A stand with turns; `clock.late` moves the hub's time on. */
+  function stand(service: Record<string, unknown> = {}, env: Record<string, unknown> = {}) {
+    const clock = { late: 0 };
+    const config = makeConfig({ dev: web(service, { turnMinutes: 15, holdMinutes: 45, access: { hold: ["qa"] }, ...env }) });
+    const e = make(config, undefined, { now: () => new Date(Date.now() + clock.late) });
+    const run = async (who: EnvActor, action: "start" | "restart", from = "main") => {
+      const r = e.request(who, { env: "dev", action, from });
+      return (await e.wait(r.op!.id, 5000, who.label)).text;
+    };
+    const left = () => (Date.parse(dev(e).hold!.until) - Date.now() - clock.late) / MIN;
+    return { e, clock, run, left };
+  }
+
+  test("a restart gives its requester the stand; the next one runs on release", async () => {
+    const { e, left } = stand();
+    const mine = e.request(QA, { env: "dev", action: "restart" });
+    const next = e.request(IMPL, { env: "dev", action: "restart" });
+    const text = (await e.wait(mine.op!.id, 5000, "qa")).text;
+    expect(text).toContain("It is yours for 15 min");
+    expect(text).toEndWith("; next: implementer");
+    expect(dev(e).source?.label).toBe("main");
+    expect(dev(e).queue).toMatchObject([{ id: next.op!.id, state: "queued" }]);
+    expect(left()).toBeGreaterThan(14.9);
+    expect(envLine(dev(e))).toContain("turn of qa until");
+    e.request(QA, { env: "dev", action: "release" });
+    expect((await e.wait(next.op!.id, 5000, "implementer")).text).toContain("serves implementer#1");
+    expect(holders(e)).toEqual(["implementer"]);
+  });
+
+  test("a turn runs out: the holder hears who waits, then who is next", async () => {
+    const { e, clock, run } = stand();
+    await run(QA, "restart");
+    const next = e.request(IMPL, { env: "dev", action: "restart" });
+    expect(next.text).toContain("behind the turn of qa");
+    expect(told("qa", "implementer waits to restart it from implementer#1")).toHaveLength(1);
+    clock.late = 14 * MIN;
+    await e.tick();
+    expect(dev(e).queue[0].state).toBe("queued");
+    clock.late = 16 * MIN;
+    await e.tick();
+    expect((await e.wait(next.op!.id, 5000, "implementer")).text).toContain("serves implementer#1");
+    expect(told("qa", "your turn ended; next: implementer, restart from implementer#1")).toHaveLength(1);
+  });
+
+  test("a shared turn ends with its last holder, also for the other holder's own restart", async () => {
+    const { e } = stand();
+    const REVIEW = actor("review", 1, "review");
+    const r = e.request(QA, { env: "dev", action: "restart" });
+    // Queued while QA's restart runs: it wants the same thing, so it is done with it.
+    const early = e.request(FLOWS, { env: "dev", action: "start", from: "main" });
+    await e.wait(r.op!.id, 5000, "qa");
+    expect((await e.wait(early.op!.id, 100, "business")).text).toContain("It is for qa, business for 15 min");
+    const pid = dev(e).services[0].pid;
+    const share = e.request(REVIEW, { env: "dev", action: "start", from: "main" });
+    expect(share.op).toBeUndefined();
+    expect(share.text).toContain("you share it with qa, business for 15 min");
+    expect(holders(e)).toEqual(["qa", "business", "review"]);
+    expect(dev(e).queue).toHaveLength(0);
+    expect(dev(e).services[0].pid).toBe(pid);
+    e.request(REVIEW, { env: "dev", action: "release" });
+
+    const again = e.request(QA, { env: "dev", action: "restart", from: "implementer#1" });
+    expect(dev(e).queue[0].state).toBe("queued");
+    expect(told("business", "qa waits to restart it")).toHaveLength(1);
+    expect(told("qa", "qa waits")).toHaveLength(0);
+    // Without `hold` access a holder may still give its turn up.
+    expect(e.request(FLOWS, { env: "dev", action: "release" }).text).toContain("qa still has it");
+    expect((await e.wait(again.op!.id, 5000, "qa")).text).toContain("serves implementer#1");
+    expect(holders(e)).toEqual(["qa"]);
+  });
+
+  test("a holder's restarts run at once but don't renew its turn while others wait", async () => {
+    const { e, clock, run, left } = stand();
+    await run(IMPL, "restart", "implementer#1");
+    clock.late = 5 * MIN;
+    await run(IMPL, "restart", "implementer#1");
+    expect(left()).toBeGreaterThan(14.9);
+    clock.late = 10 * MIN;
+    const next = e.request(QA, { env: "dev", action: "restart" });
+    expect(await run(IMPL, "restart", "implementer#1")).toContain("; next: qa");
+    expect(left()).toBeGreaterThan(9.9);
+    expect(left()).toBeLessThan(10.2);
+    expect(dev(e).queue).toMatchObject([{ id: next.op!.id, state: "queued" }]);
+  });
+
+  test("while others wait, a hold ends holdMinutes after the turn began", async () => {
+    const { e, clock, run } = stand();
+    await run(QA, "restart");
+    const since = Date.parse(dev(e).hold!.since);
+    e.request(QA, { env: "dev", action: "hold", reason: "sweep" });
+    expect(dev(e).hold!.turn).toBeUndefined();
+    const next = e.request(IMPL, { env: "dev", action: "restart" });
+    clock.late = 40 * MIN;
+    expect(e.request(QA, { env: "dev", action: "hold" }).text).toContain("no longer: implementer waits");
+    expect((Date.parse(dev(e).hold!.until) - since) / MIN).toBeCloseTo(45, 1);
+    clock.late = 46 * MIN;
+    await e.tick();
+    expect((await e.wait(next.op!.id, 5000, "implementer")).text).toContain("READY");
+    expect(told("qa", "your hold ended")).toHaveLength(1);
+  });
+
+  test("a failed restart gives no turn", async () => {
+    const { e } = stand({ start: 'case "$OMP_TEAM_CHECKOUT" in */wt) exit 3;; esac; touch ready; exec sleep 30' });
+    const bad = e.request(IMPL, { env: "dev", action: "restart" });
+    const next = e.request(QA, { env: "dev", action: "restart" });
+    expect((await e.wait(bad.op!.id, 5000, "implementer")).text).not.toContain("It is yours");
+    expect((await e.wait(next.op!.id, 5000, "qa")).text).toContain("It is yours for 15 min");
+  });
+
+  test("the owner's restart ends an agent's turn and tells it; the owner's release clears the owner's", async () => {
+    const { e, run } = stand();
+    await run(QA, "restart");
+    await run(OWNER, "restart", "implementer#1");
+    expect(told("qa", "owner ran restart from implementer#1; your turn is over")).toHaveLength(1);
+    expect(holders(e)).toEqual(["owner"]);
+    const next = e.request(QA, { env: "dev", action: "restart" });
+    expect(dev(e).queue[0].state).toBe("queued");
+    e.request(OWNER, { env: "dev", action: "release" });
+    expect((await e.wait(next.op!.id, 5000, "qa")).text).toContain("READY");
+  });
+});
+
 describe("environments", () => {
   test("start: ready probe, READY message, logs", async () => {
     const e = make(makeConfig({ dev: web() }));

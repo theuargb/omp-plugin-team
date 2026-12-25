@@ -265,6 +265,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     }
     const copies = e.copies ?? "shared";
     if (copies === "per-worktree" && !worktreeRoles) fail(`${where}.copies`, `"per-worktree" needs a role with worktree: true`);
+    if (copies === "per-worktree" && e.turnMinutes) fail(`${where}.turnMinutes`, "turns need a shared copy");
     environments.set(id, {
       id,
       description: e.description,
@@ -277,6 +278,7 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
       tasks,
       access,
       holdMs: (e.holdMinutes ?? 240) * 60_000,
+      turnMs: e.turnMinutes && e.turnMinutes * 60_000,
     });
   }
 

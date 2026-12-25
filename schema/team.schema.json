@@ -760,6 +760,12 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1440
+          },
+          "turnMinutes": {
+            "description": "Whoever a start, restart or task was for keeps the copy this long once it is ready. Absent: no turns.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 240
           }
         },
         "required": [

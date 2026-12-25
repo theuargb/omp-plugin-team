@@ -69,6 +69,13 @@ const envSchema = z
       .optional()
       .describe("Roles allowed per action (start, stop, restart, hold, run, run:<task>); absent key = everyone. The owner may always act."),
     holdMinutes: z.number().int().min(1).max(1440).optional().describe("A hold lapses after this. Default 240."),
+    turnMinutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(240)
+      .optional()
+      .describe("Whoever a start, restart or task was for keeps the copy this long once it is ready. Absent: no turns."),
   })
   .strict();
 
@@ -343,6 +350,8 @@ export interface EnvDef {
   /** Action key (start, stop, restart, hold, run, run:<task>) → roles allowed; absent = everyone. */
   access: Map<string, Set<string>>;
   holdMs: number;
+  /** How long a finished op's requesters keep the copy; absent = no turns. */
+  turnMs?: number;
 }
 
 export interface WorktreesDef {

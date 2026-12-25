@@ -313,7 +313,7 @@ export class Hub {
         notify: (title, text) => this.notify("env", title, text),
         changed: () => this.changed(),
         isAlive: options.isAlive ?? pidAlive,
-        live: (role, instance) => !!this.sessions.instance(role, instance),
+        live: (role, instance) => role === OWNER || !!this.sessions.instance(role, instance),
         checkoutPath: (label) => this.checkoutPath(label),
         now: () => new Date(),
       },

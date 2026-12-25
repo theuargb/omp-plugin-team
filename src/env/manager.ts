@@ -8,6 +8,7 @@ import type { CompiledConfig, EnvDef } from "../config/schema.ts";
 import { HttpError } from "../hub/errors.ts";
 import { acquire, specsFor } from "../locks/locks.ts";
 import { type CopyDef, envCopies, slotNameOf } from "./copies.ts";
+import { hhmm, names } from "./format.ts";
 import { killGroup, runCommand, spawnGroup, tail } from "./process.ts";
 import { expand, type TemplateVars } from "./template.ts";
 import type {
@@ -69,10 +70,11 @@ const GONE_MS = 120_000;
 const ALL_ACTIONS = ["start", "stop", "restart", "run", "hold", "release"] as const;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const clock = (iso: string) => iso.slice(11, 16);
 const shortId = (id: string) => id.slice(0, 8);
-const labels = (op: EnvOp) => op.requesters.map((r) => r.label).join(", ");
+const labels = (op: EnvOp) => names(op.requesters);
 const target = (op: EnvOp) => op.service ?? op.task;
+const has = (list: { label: string }[], label: string) => list.some((r) => r.label === label);
+const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 
 function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -284,37 +286,46 @@ export class Environments {
   request(actor: EnvActor, input: EnvRequest): EnvActionResponse {
     const cd = this.resolveCopy(input.env, actor);
     const { action } = input;
-    if (!this.may(actor, cd, action, input.task)) {
+    const st = this.state(cd.name);
+    const holding = !!st.hold && has(st.hold.holders, actor.label);
+    if (!(action === "release" && holding) && !this.may(actor, cd, action, input.task)) {
       throw new HttpError(403, `team: ${actor.label} may not ${action} ${cd.name} (allowed: ${this.allowedRoles(cd, action, input.task)})`);
     }
-    const st = this.state(cd.name);
     const now = this.deps.now();
+    const requester: EnvRequester = { label: actor.label, role: actor.role, instance: actor.instance };
     if (action === "hold") {
-      if (st.hold && st.hold.by !== actor.label) {
-        throw new HttpError(409, `team: ${cd.name} is held by ${st.hold.by} since ${clock(st.hold.since)}: ${st.hold.reason}`);
+      if (st.hold && !holding) {
+        throw new HttpError(409, `team: ${cd.name} is held by ${names(st.hold.holders)} since ${hhmm(st.hold.since)}: ${st.hold.reason}`);
       }
-      const until = new Date(now.getTime() + cd.env.holdMs).toISOString();
+      const old = st.hold;
+      const full = now.getTime() + cd.env.holdMs;
+      const next = this.nextBlocked(st);
+      // While others wait, a hold ends `holdMs` after it (or the turn before it) began; it never gets shorter.
+      const until = old && next ? Math.min(full, Math.max(Date.parse(old.until), Date.parse(old.since) + cd.env.holdMs)) : full;
       st.hold = {
-        by: actor.label,
-        role: actor.role,
-        instance: actor.instance,
-        reason: input.reason ?? st.hold?.reason ?? "",
-        since: st.hold?.since ?? now.toISOString(),
-        until,
+        holders: old?.holders ?? [requester],
+        reason: input.reason ?? old?.reason ?? "",
+        since: old?.since ?? now.toISOString(),
+        until: new Date(until).toISOString(),
       };
       for (const op of st.queue) if (op.state === "waiting" && this.blocked(st, op)) this.requeue(op);
       this.touch();
       this.pump();
-      return { text: `held ${cd.name} until ${clock(until)}; others' changes queue until release` };
+      const text = `held ${cd.name} until ${hhmm(st.hold.until)}`;
+      return { text: until < full ? `${text}, no longer: ${labels(next!)} waits` : `${text}; others' changes queue until release` };
     }
     if (action === "release") {
       if (!st.hold) return { text: `${cd.name} is not held` };
-      if (st.hold.by !== actor.label && actor.role !== OWNER) {
-        throw new HttpError(403, `team: ${cd.name} is held by ${st.hold.by}; only they or the owner can release it`);
+      if (!holding && actor.role !== OWNER) {
+        throw new HttpError(403, `team: ${cd.name} is held by ${names(st.hold.holders)}; only they or the owner can release it`);
       }
-      st.hold = undefined;
+      const rest = actor.role === OWNER ? [] : st.hold.holders.filter((h) => h.label !== actor.label);
+      const until = st.hold.until;
+      if (rest.length) st.hold.holders = rest;
+      else st.hold = undefined;
       this.touch();
       this.pump();
+      if (rest.length) return { text: `released ${cd.name}; ${names(rest)} still has it until ${hhmm(until)}` };
       const n = st.queue.filter((o) => o.state === "queued").length;
       return { text: `released ${cd.name}; ${n} queued op(s) run now` };
     }
@@ -343,7 +354,17 @@ export class Environments {
     if (own !== undefined && from !== own) throw new HttpError(400, `team: ${cd.name} serves its own checkout`);
     if (action !== "stop") this.deps.checkoutPath(from);
 
-    const requester: EnvRequester = { label: actor.label, role: actor.role, instance: actor.instance };
+    const { hold, source } = st;
+    if (action === "start" && input.service === undefined && hold?.turn && source && this.serves(cd, from)) {
+      const others = hold.holders.filter((h) => h.label !== actor.label);
+      if (!holding) hold.holders.push(requester);
+      this.touch();
+      const left = minutes(Date.parse(hold.until) - now.getTime());
+      return {
+        text: `${cd.name} already serves ${source.label} @ ${source.commit}${source.dirty ? "+dirty" : ""}; ${others.length ? `you share it with ${names(others)}` : "it is yours"} for ${left}`,
+      };
+    }
+
     const mergeable = action === "start" || action === "restart";
     if (mergeable && !(st.hold && actor.role === OWNER)) {
       const queued = st.queue.find(
@@ -354,10 +375,13 @@ export class Environments {
           o.from === from,
       );
       if (queued) {
-        if (!queued.requesters.some((r) => r.label === requester.label)) queued.requesters.push(requester);
+        if (!has(queued.requesters, requester.label)) queued.requesters.push(requester);
         if (action === "restart") queued.action = "restart";
+        const text = `joined ${queued.state} op ${shortId(queued.id)}: ${queued.action} ${cd.name}${queued.service ? ` ${queued.service}` : ""} from ${from}`;
         this.touch();
-        return { op: queued, text: `joined ${queued.state} op ${shortId(queued.id)}: ${queued.action} ${cd.name}${queued.service ? ` ${queued.service}` : ""} from ${from}` };
+        // A holder that joins may be the one it waited for.
+        this.pump();
+        return { op: queued, text };
       }
     }
     const op: EnvOp = {
@@ -376,6 +400,11 @@ export class Environments {
     st.queue.push(op);
     this.touch();
     this.pump();
+    const behind = op.state === "queued" && this.blocked(st, op) ? st.hold : undefined;
+    if (behind?.turn) {
+      const text = `[env] ${cd.name}: ${actor.label} waits to ${op.action} ${target(op) ?? "it"} from ${op.from}. Release it when you are done.`;
+      for (const h of behind.holders) if (h.label !== actor.label) this.tell(cd.name, h, text);
+    }
     const pos = st.queue.filter((o) => o.state === "queued").indexOf(op) + 1;
     // A `waiting` op without progress has asked for its locks and was not told to wait.
     const where =
@@ -383,7 +412,7 @@ export class Environments {
         ? "running"
         : op.state === "waiting"
           ? "waiting for a slot; nothing is stopped until it is free,"
-          : `queued (#${pos}${st.hold && actor.role !== OWNER && st.hold.by !== actor.label ? `, behind hold by ${st.hold.by}: ${st.hold.reason}` : ""})`;
+          : `queued (#${pos}${behind ? `, behind ${behind.turn ? "the turn of" : "hold by"} ${names(behind.holders)}: ${behind.reason}` : ""})`;
     const tgt = target(op);
     return {
       op,
@@ -429,9 +458,60 @@ export class Environments {
 
   // ---- queue ----
 
+  /** An op waits for every holder it is not also for; the owner's never waits. */
   private blocked(st: CopyState, op: EnvOp): boolean {
-    const first = op.requesters[0];
-    return !!st.hold && first.label !== st.hold.by && first.role !== OWNER;
+    return !!st.hold && op.requesters[0].role !== OWNER && st.hold.holders.some((h) => !has(op.requesters, h.label));
+  }
+
+  /** The first op that waits for the hold to end. */
+  private nextBlocked(st: CopyState): EnvOp | undefined {
+    return st.queue.find((o) => o.state !== "running" && this.blocked(st, o));
+  }
+
+  /** Is the whole copy up from this checkout? */
+  private serves(cd: CopyDef, from: string): boolean {
+    return this.state(cd.name).source?.label === from && cd.env.serviceOrder.every((n) => this.svc(cd.name, n).phase === "running");
+  }
+
+  private tell(copy: string, to: EnvRequester, text: string): void {
+    if (to.role === OWNER) this.deps.notify(`env ${copy}`, text.replace(/^\[env\] /, ""));
+    else this.deps.deliver({ role: to.role, instance: to.instance }, text);
+  }
+
+  /** After a finished op: its requesters keep the copy for a while. Returns what the result says about it. */
+  private giveTurn(cd: CopyDef, op: EnvOp, ranMs: number): string {
+    const st = this.state(cd.name);
+    const old = st.hold;
+    const { turnMs } = cd.env;
+    if (!turnMs || op.action === "stop" || (old && !old.turn) || !cd.env.serviceOrder.some((n) => this.active(cd, n))) return "";
+    const nowMs = this.deps.now().getTime();
+    // Starts that queued meanwhile and want just what is up now share the turn.
+    const joined = st.queue.filter((o) => o.state === "queued" && o.action === "start" && !o.service && this.serves(cd, o.from));
+    const holders = new Map([op, ...joined].flatMap((o) => o.requesters).map((r) => [r.label, { ...r }]));
+    const hold: EnvHold = {
+      holders: [...holders.values()],
+      reason: op.reason ?? op.action,
+      since: new Date(nowMs).toISOString(),
+      until: new Date(nowMs + turnMs).toISOString(),
+      turn: true,
+    };
+    st.hold = hold;
+    const next = st.queue.find((o) => o !== op && !joined.includes(o) && this.blocked(st, o));
+    const dropped = old?.holders.filter((h) => !holders.has(h.label)) ?? [];
+    if (old && next && dropped.length === 0) {
+      // The same turn goes on: restarting again and again doesn't keep the others out, and the start itself isn't counted.
+      hold.since = old.since;
+      hold.until = new Date(Date.parse(old.until) + ranMs).toISOString();
+    }
+    for (const h of dropped) this.tell(cd.name, h, `[env] ${cd.name}: ${op.requesters[0].label} ran ${op.action} from ${op.from}; your turn is over`);
+    const whose = hold.holders.length > 1 ? `for ${names(hold.holders)}` : "yours";
+    const left = minutes(Date.parse(hold.until) - nowMs);
+    const text = `. It is ${whose} for ${left}: release it when you are done, hold it to keep it longer${next ? `; next: ${labels(next)}` : ""}`;
+    for (const o of joined) {
+      o.startedAt = hold.since;
+      this.finish(o, true, this.okText(cd, o, 0) + text);
+    }
+    return text;
   }
 
   private pump(): void {
@@ -479,7 +559,8 @@ export class Environments {
     let text: string;
     try {
       await this.execute(cd, op);
-      text = this.okText(cd, op, Date.now() - t0);
+      const ranMs = Date.now() - t0;
+      text = this.okText(cd, op, ranMs) + this.giveTurn(cd, op, ranMs);
     } catch (e) {
       ok = false;
       const logFile = e instanceof OpFailure ? e.logFile : undefined;
@@ -785,9 +866,10 @@ export class Environments {
     this.setSvc(copy, name, { phase: "failed", since: this.deps.now().toISOString(), exitCode: code, detail });
     this.deps.notify(`env ${copy}`, `${name} ${detail}`);
     const hold = this.state(copy).hold;
-    if (hold) {
+    const holders = hold?.holders.filter((h) => h.role !== OWNER) ?? [];
+    if (holders.length) {
       const lines = tail(this.serviceLog(copy, name), 20);
-      this.deps.deliver({ role: hold.role, instance: hold.instance }, `[env] ${copy}: ${name} ${detail} unexpectedly${lines ? `\n${lines}` : ""}`);
+      for (const h of holders) this.tell(copy, h, `[env] ${copy}: ${name} ${detail} unexpectedly${lines ? `\n${lines}` : ""}`);
     }
   }
 
@@ -840,29 +922,44 @@ export class Environments {
           }
         }
       }
-      const hold = st.hold;
-      if (hold) {
-        if (new Date(hold.until).getTime() <= nowMs) {
-          st.hold = undefined;
-          this.deps.notify("env", `hold on ${name} by ${hold.by} expired`);
-          moved = true;
-        } else if (!this.deps.live(hold.role, hold.instance)) {
-          if (!hold.goneSince) {
-            hold.goneSince = this.deps.now().toISOString();
-            moved = true;
-          } else if (nowMs - new Date(hold.goneSince).getTime() > GONE_MS) {
-            st.hold = undefined;
-            this.deps.notify("env", `hold on ${name} by ${hold.by} released: its session is gone`);
-            moved = true;
-          }
-        } else if (hold.goneSince) {
-          hold.goneSince = undefined;
-          moved = true;
-        }
-      }
+      if (this.checkHold(name, st, nowMs)) moved = true;
     }
     if (moved) this.touch();
     this.pump();
+  }
+
+  /** Ends a hold that ran out and drops holders whose session is gone; true when something changed. */
+  private checkHold(copy: string, st: CopyState, nowMs: number): boolean {
+    const { hold } = st;
+    if (!hold) return false;
+    const kind = hold.turn ? "turn" : "hold";
+    if (Date.parse(hold.until) <= nowMs) {
+      // Not under a holder's own restart: the start isn't counted (giveTurn).
+      if (st.queue.some((o) => o.state === "running" && o.requesters.some((r) => has(hold.holders, r.label)))) return false;
+      const next = this.nextBlocked(st);
+      st.hold = undefined;
+      if (next) {
+        const text = `[env] ${copy}: your ${kind} ended; next: ${labels(next)}, ${next.action}${target(next) ? ` ${target(next)}` : ""} from ${next.from}`;
+        for (const h of hold.holders) this.tell(copy, h, text);
+      }
+      if (!hold.turn) this.deps.notify("env", `hold on ${copy} by ${names(hold.holders)} expired`);
+      return true;
+    }
+    let changed = false;
+    for (const h of [...hold.holders]) {
+      if (this.deps.live(h.role, h.instance)) {
+        if (!h.goneSince) continue;
+        h.goneSince = undefined;
+      } else if (!h.goneSince) {
+        h.goneSince = new Date(nowMs).toISOString();
+      } else if (nowMs - Date.parse(h.goneSince) > GONE_MS) {
+        hold.holders = hold.holders.filter((x) => x !== h);
+        if (!hold.turn) this.deps.notify("env", `hold on ${copy} by ${h.label} released: its session is gone`);
+      } else continue;
+      changed = true;
+    }
+    if (hold.holders.length === 0) st.hold = undefined;
+    return changed;
   }
 
   // ---- views ----

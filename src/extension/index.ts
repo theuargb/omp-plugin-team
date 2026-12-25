@@ -299,7 +299,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
       name: "team_env_action",
       label: "Team: act on an environment",
       description:
-        "Start/stop/restart services or run a task of a team environment, or hold/release it. Returns at once; the outcome arrives as an `[env]` message (wait N seconds, max 600, to get it inline). `from` = the checkout to serve (`main` or a worktree slot like `implementer#2`); default: your own checkout. While someone else holds the copy, your change queues until they release it.",
+        "Start/stop/restart services or run a task of a team environment, or hold/release it. Returns at once; the outcome arrives as an `[env]` message (wait N seconds, max 600, to get it inline). `from` = the checkout to serve (`main` or a worktree slot like `implementer#2`); default: your own checkout. While someone else holds the copy, your change queues until they release it. A finished start/restart gives you a turn on the copy: release it when done.",
       approval: "write" as const,
       parameters: z.object({
         env: z.string().optional().describe("Copy or environment id; may be omitted when only one exists"),

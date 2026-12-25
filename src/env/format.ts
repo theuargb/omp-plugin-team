@@ -1,7 +1,10 @@
 // Text views of environment copies for agents (team_env) and the CLI. Dependency-free: the omp extension imports it.
 import type { EnvView } from "./types.ts";
 
-const hhmm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const hhmm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** `qa, business` */
+export const names = (list: { label: string }[]) => list.map((r) => r.label).join(", ");
 
 /** `dev  web running pid 12 api starting  http://…  serving implementer#1@abc123+dirty  hold qa: … until 14:05  queue 1` */
 export function envLine(v: EnvView): string {
@@ -13,7 +16,10 @@ export function envLine(v: EnvView): string {
     parts.push(`${still}serving ${v.source.label}@${v.source.commit}${v.source.dirty ? "+dirty" : ""}`);
   }
   if (waiting) parts.push(`${waiting.action}${waiting.target ? ` ${waiting.target}` : ""} from ${waiting.from} waiting for a slot`);
-  if (v.hold) parts.push(`hold ${v.hold.by}: ${v.hold.reason} until ${hhmm(v.hold.until)}`);
+  if (v.hold) {
+    const { holders, reason, until, turn } = v.hold;
+    parts.push(`${turn ? `turn of ${names(holders)}` : `hold ${names(holders)}: ${reason}`} until ${hhmm(until)}`);
+  }
   if (v.queue.length) parts.push(`queue ${v.queue.length}`);
   return parts.join("  ");
 }
