@@ -1,6 +1,6 @@
 // `omp-team lock` as a real process: queueing, stale holders, timeouts, re-entrancy, exit codes, and readLocks.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/config/load.ts";
@@ -89,6 +89,28 @@ describe("omp-team lock", () => {
     holder.kill();
     await holder.exited;
   });
+
+  test("waiters get the slot in arrival order; a dead or stopped waiter holds no place", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omp-team-locks-"));
+    const log = join(dir, "order");
+    const waiters = () => readdirSync(dir).filter((n) => n.startsWith("r.wait.")).length;
+    const holder = lockProc(dir, ["--label", "a"], ["sleep", "4"]);
+    await waitFor(() => existsSync(join(dir, "r.1", "holder.json")));
+    const queued = [];
+    for (const [i, name] of ["w1", "w2", "w3", "w4"].entries()) {
+      queued.push(lockProc(dir, ["--label", name], ["bash", "-c", `echo ${name} >> ${log}; sleep 0.4`]));
+      await waitFor(() => waiters() === i + 1);
+    }
+    // The first in line dies without cleaning up; a file of a live process that no longer polls is left behind too.
+    queued[0]!.kill("SIGKILL");
+    await queued[0]!.exited;
+    const left = join(dir, "r.wait.1.1.json");
+    writeFileSync(left, JSON.stringify({ label: "ghost", pid: process.pid, since: "2026-01-01T00:00:00Z", command: "x", root: dir, arrived: 1 }));
+    utimesSync(left, new Date(0), new Date(0));
+    await holder.exited;
+    await Promise.all(queued.slice(1).map((p) => p.exited));
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["w2", "w3", "w4"]);
+  }, 15_000);
 
   test("the command's exit code passes through", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-team-locks-"));

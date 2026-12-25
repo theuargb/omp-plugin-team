@@ -144,7 +144,7 @@ Play interrupts the turn, then continues it. On a closed session, Play opens `om
 
 The hub checks every bash call from a session in a team root against `policy`:
 - **Blocked:** a role that may not run the command gets the rule's `reason`, and the command never runs.
-- **Locked:** a command matching a rule with `lock` is rewritten to run under `omp-team lock <resource> -- …`. It waits while another command holds the resource, prints who holds it, and gives up after 30 min with exit code 75.
+- **Locked:** a command matching a rule with `lock` is rewritten to run under `omp-team lock <resource> -- …`. It waits while another command holds the resource, prints who holds it, and gives up after 30 min with exit code 75. Waiting commands run in the order they arrived.
 
 Sessions bound to no role (yours) are never blocked under `ownerPolicy: "allow"`, but they still queue on locks.
 
