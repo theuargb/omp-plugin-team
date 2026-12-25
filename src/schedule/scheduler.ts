@@ -33,7 +33,6 @@ export interface ScheduleState {
 }
 
 export interface SchedulerDeps {
-  now(): Date;
   /** Labels of the role's live sessions (empty = stopped). */
   liveLabels(role: string): string[];
   isLive(role: string, instance: number): boolean;
@@ -72,10 +71,10 @@ export class Scheduler {
 
   constructor(
     private readonly deps: SchedulerDeps,
-    private readonly stateFile?: string,
+    private readonly stateFile: string,
   ) {
-    this.bootAt = deps.now().getTime();
-    if (!stateFile || !existsSync(stateFile)) return;
+    this.bootAt = Date.now();
+    if (!existsSync(stateFile)) return;
     try {
       const raw = JSON.parse(readFileSync(stateFile, "utf8")) as unknown;
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
@@ -93,7 +92,7 @@ export class Scheduler {
   }
 
   private commit(): void {
-    if (this.stateFile) writeFileSync(this.stateFile, JSON.stringify(this.states, null, 1) + "\n");
+    writeFileSync(this.stateFile, JSON.stringify(this.states, null, 1) + "\n");
     this.deps.changed();
   }
 
@@ -104,7 +103,7 @@ export class Scheduler {
   }
 
   tick(config: CompiledConfig): void {
-    const now = this.deps.now();
+    const now = new Date();
     let dirty = false;
     for (const def of config.schedules.values()) {
       const st = this.state(def.id);
@@ -141,7 +140,7 @@ export class Scheduler {
   /** Every state change before the start await is synchronous, so `tick` fires without awaiting. */
   private async fire(def: ScheduleDef, trigger: RunRecord["trigger"]): Promise<RunRecord> {
     const st = this.state(def.id);
-    const now = this.deps.now();
+    const now = new Date();
     const at = isoNow();
     /** `notice` set: the owner is told (a skip they did not choose). */
     const skip = (detail: string, notice?: string): RunRecord => {
@@ -209,7 +208,7 @@ export class Scheduler {
   }
 
   list(config: CompiledConfig): ScheduleView[] {
-    const now = this.deps.now();
+    const now = new Date();
     return [...config.schedules.values()].map((def) => {
       const st = this.states[def.id] ?? {};
       return {

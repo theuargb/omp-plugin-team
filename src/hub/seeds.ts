@@ -9,7 +9,7 @@ import { ompPath } from "./omp.ts";
 
 const BUILD_TIMEOUT_MS = 5 * 60_000;
 
-export interface SeedBuild {
+interface SeedBuild {
   root: string;
   /** Where omp saves the session. */
   dir: string;
@@ -21,9 +21,6 @@ export interface SeedBuild {
   prompt: string;
 }
 
-/** Runs one seed session to its end; it must leave `<dir>/…_<sessionId>.jsonl`. */
-export type SeedRunner = (build: SeedBuild) => Promise<void>;
-
 interface SeedEntry {
   modelKey: string;
   hash: string;
@@ -31,7 +28,8 @@ interface SeedEntry {
   at: string;
 }
 
-const runOmp: SeedRunner = async ({ root, dir, sessionId, model, effort, files, prompt }) => {
+/** Runs one seed session to its end; it must leave `<dir>/…_<sessionId>.jsonl`. */
+const runOmp = async ({ root, dir, sessionId, model, effort, files, prompt }: SeedBuild): Promise<void> => {
   const omp = ompPath();
   if (!omp) throw new Error("omp not found on the hub's PATH");
   const { OMP_TEAM_ROLE: _role, OMP_TEAM_INSTANCE: _instance, ...env } = process.env;
@@ -61,7 +59,6 @@ export class Seeds {
   constructor(
     private readonly root: string,
     stateDir: string,
-    private readonly run: SeedRunner = runOmp,
   ) {
     this.dir = join(stateDir, "seeds");
     this.index = join(stateDir, "seeds.json");
@@ -94,7 +91,7 @@ export class Seeds {
   private async build(role: RoleDef, prompt: string, key: { modelKey: string; hash: string }): Promise<string> {
     mkdirSync(this.dir, { recursive: true });
     const sessionId = randomUUID();
-    await this.run({ root: this.root, dir: this.dir, sessionId, model: role.model, effort: role.effort, files: role.seed!.files, prompt });
+    await runOmp({ root: this.root, dir: this.dir, sessionId, model: role.model, effort: role.effort, files: role.seed!.files, prompt });
     const [file] = await Array.fromAsync(new Bun.Glob(`**/*_${sessionId}.jsonl`).scan({ cwd: this.dir, absolute: true }));
     if (!file) throw new Error("omp saved no seed session");
     const old = this.entries[role.name];

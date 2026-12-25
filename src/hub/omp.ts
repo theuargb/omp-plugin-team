@@ -149,7 +149,7 @@ export function tmuxPath(): string | null {
   return Bun.which("tmux", { PATH: process.env.PATH ?? "" });
 }
 
-/** `OMP_TEAM_OMP` overrides PATH lookup (tests, unusual installs). */
+/** `OMP_TEAM_OMP` overrides the PATH lookup. */
 export function ompPath(): string | undefined {
   return process.env.OMP_TEAM_OMP || Bun.which("omp") || undefined;
 }

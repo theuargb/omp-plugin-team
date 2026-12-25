@@ -12,5 +12,5 @@
     "types": ["bun"],
     "paths": { "@/*": ["./src/board/client/*"] }
   },
-  "include": ["src", "test"]
+  "include": ["src", "scripts"]
 }

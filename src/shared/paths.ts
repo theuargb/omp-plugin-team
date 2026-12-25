@@ -59,7 +59,7 @@ export function homeFiles() {
   return { pid: join(home, "hub.pid"), log: join(home, "hub.log"), board: join(home, "board.url"), projects: join(home, "projects.json") };
 }
 
-/** Unix socket of the machine hub (one per user; `$OMP_TEAM_HOME` gives tests their own). */
+/** Unix socket of the machine hub (one per user; under `$OMP_TEAM_HOME` when set). */
 export function socketPath(): string {
   if (process.env.OMP_TEAM_HOME) return join(process.env.OMP_TEAM_HOME, "hub.sock");
   if (process.env.XDG_RUNTIME_DIR) return join(process.env.XDG_RUNTIME_DIR, "omp-team.sock");

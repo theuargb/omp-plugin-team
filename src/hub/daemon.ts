@@ -35,8 +35,8 @@ interface RegistryEntry {
 
 export interface DaemonOptions {
   version: string;
-  /** projects.json; absent: in memory only (tests). */
-  registry?: string;
+  /** projects.json. */
+  registry: string;
 }
 
 const ACTIVE_PHASES: Record<string, true> = { starting: true, running: true, stopping: true };
@@ -57,7 +57,7 @@ export class Daemon {
   /** Opens every registered project; a broken registry is set aside, a broken project only logged. */
   async load(): Promise<void> {
     const file = this.options.registry;
-    if (!file || !existsSync(file)) return;
+    if (!existsSync(file)) return;
     let entries: RegistryEntry[];
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as { projects?: unknown };
@@ -106,16 +106,6 @@ export class Daemon {
     return project;
   }
 
-  /** Serves an existing Hub (tests); replaces a project at the same root, keeping its id and colour. */
-  add(hub: Hub): Project {
-    const prev = this.byRoot(hub.root);
-    if (prev) {
-      prev.unsubscribe();
-      this.projects.delete(prev.id);
-    }
-    return this.register(hub, prev?.id ?? this.freeId(hub.root), prev?.color ?? this.freeColor());
-  }
-
   private register(hub: Hub, id: string, color: number): Project {
     hub.socket = this.socket;
     hub.boardUrl = this.boardUrlOf(id);
@@ -145,7 +135,6 @@ export class Daemon {
 
   private persist(): void {
     const file = this.options.registry;
-    if (!file) return;
     const projects: RegistryEntry[] = [...this.projects.values()].map(({ id, root, config, color }) => ({ id, root, config, color }));
     writeFileSync(`${file}.tmp`, `${JSON.stringify({ projects }, null, 2)}\n`);
     renameSync(`${file}.tmp`, file);

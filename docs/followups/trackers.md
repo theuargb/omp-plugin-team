@@ -41,4 +41,3 @@ tracker.
 
 ## Also
 - `omp-team tracker migrate --to trello` copies an fs tree into a board (one-way, idempotent by team id).
-- Contract test shared by all trackers (create, move ordering, nextId, comment append, broken-store errors).

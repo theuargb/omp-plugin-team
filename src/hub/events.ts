@@ -24,8 +24,8 @@ export class EventLog {
   private latest: CardEvent[] = [];
   private lastByActor = new Map<string, CardEvent>();
 
-  constructor(private readonly file?: string) {
-    if (!file || !existsSync(file)) return;
+  constructor(private readonly file: string) {
+    if (!existsSync(file)) return;
     for (const line of readFileSync(file, "utf8").split("\n")) {
       if (!line.trim()) continue;
       try {
@@ -47,7 +47,6 @@ export class EventLog {
 
   append(event: CardEvent): void {
     this.index(event);
-    if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
     appendFileSync(this.file, JSON.stringify(event) + "\n");
   }

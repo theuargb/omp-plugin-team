@@ -14,8 +14,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "schema": "bun scripts/json-schema.ts",
-    "test": "bun test"
+    "schema": "bun scripts/json-schema.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -51,7 +50,6 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-ai": "19.5.1",
     "@types/bun": "latest",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

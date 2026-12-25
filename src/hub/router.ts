@@ -31,8 +31,8 @@ export const cardLine = (c: Card) => `- ${c.id} ${c.status} ← ${c.by} ${c.at} 
 export class Router {
   private snapshot: Snapshot | undefined;
 
-  constructor(private readonly file?: string) {
-    if (file && existsSync(file)) {
+  constructor(private readonly file: string) {
+    if (existsSync(file)) {
       try {
         this.snapshot = JSON.parse(readFileSync(file, "utf8")) as Snapshot;
       } catch {
@@ -121,7 +121,7 @@ export class Router {
     }
 
     this.snapshot = next;
-    if (this.file) writeFileSync(this.file, JSON.stringify(next) + "\n");
+    writeFileSync(this.file, JSON.stringify(next) + "\n");
     return groups.size;
   }
 }

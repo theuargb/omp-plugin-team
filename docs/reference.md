@@ -169,14 +169,14 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 ## Config (`.agents/team.jsonc`)
 
 Editor completion: `"$schema": "file:///<plugin dir>/schema/team.schema.json"` as the first key. The file is generated
-from `src/config/schema.ts`; after changing that, run `bun run schema` (a test fails while it is stale).
+from `src/config/schema.ts`; after changing that, run `bun run schema`.
 
 | key | meaning |
 |---|---|
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
 | `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
 | `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort?, whenStopped? }`; `owner` is reserved for the human. `model` and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them). `model` is an omp model role (`@slow`, `@default`, a custom role; sessions launch with `--model @slow`), so omp resolves its model, its effort (unless `effort` is set) and its retry fallback chain; a fixed `provider/id` as `omp models` lists it also works, without role fallbacks. `whenStopped` (`"start"` \| `"queue"`, default `"queue"`): `"start"` opens a session when a wake, message or ping arrives with none live to take it |
-| `roles.<r>.seed` | `{ prompt, files }`, root-relative; needs `checklist`. One context per card: the hub hands the role its cards one by one, and a context that has worked its cards is replaced before the next one. A new context forks the role's seed: a small saved session (`<stateDir>/seeds/`) in which the role's model has read `files` and answered `prompt`. It is rebuilt when the model, the prompt or a file changes; when that fails the session starts without it and the owner is told. `roles.<r>.cards` (1–5, default 1): cards one context may work. With `whenStopped: "start"` a waiting card opens a session; one you stopped stays closed until another card comes (pause the slot to keep it closed) |
+| `roles.<r>.seed` | `{ prompt, files }`, root-relative; needs `checklist`. One context per card: the hub hands the role its cards one by one, and a context that has worked its cards is replaced before the next one. A session idle for 30 minutes on a card it left unchanged gets the next one in a new context, and is not handed the first again until that card changes; other instances may take it. A new context forks the role's seed: a small saved session (`<stateDir>/seeds/`) in which the role's model has read `files` and answered `prompt`. It is rebuilt when the model, the prompt or a file changes; when that fails the session starts without it and the owner is told. `roles.<r>.cards` (1–5, default 1): cards one context may work. With `whenStopped: "start"` a waiting card opens a session; one you stopped stays closed until another card comes (pause the slot to keep it closed) |
 | `checklist` | `{ doing, waits, done, proposals, reviewers, frozen }`: each card carries items with two ticks, *to implement* and *done*. Items filed before the card enters `doing` are ticked at once, except those of `proposals` roles; items added later wait for the owner's tick, except those of `reviewers`. Entering `doing` needs a ticked unfinished item, entering a `done` status needs all ticked items done. In a `waits` status (listed in pick-up order) a card with nothing ticked left waits for the owner and wakes nobody. After the start only the owner edits the `frozen` fields |
 | `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
 | `prefixes` | card id prefix → filing role |
@@ -209,7 +209,6 @@ comments of multi-instance roles carry `byInstance`; other tools ignore unknown 
 
 ```sh
 bun run check    # tsc
-bun test         # engine, tracker, router, hub process, board API, policy, locks, cron, scheduler, sessions, guard, init
 ```
 
 Deferred work: [followups](followups/README.md) (packaging, Trello/Jira,

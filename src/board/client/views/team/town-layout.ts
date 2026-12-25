@@ -1,6 +1,6 @@
 // Town: the Isora office scene built from the board — a room per active board column with a desk per card waiting
 // there, a home desk per crew slot, a lounge and an off-duty room with a bed per slot — plus the desk assignment and
-// the command that puts each person where their session's state says. Pure (no React), so tests can load it.
+// the command that puts each person where their session's state says. Pure (no React).
 import { type ActorCommand, type AssetRegistry, type Scene, type Vec2, type Vec3, createScene, createSceneBuilder, type SceneBuilder } from "@isora/core";
 import type { BoardCard, CrewSlot } from "../../../../hub/hub.ts";
 import type { WhoEntry } from "../../../../shared/protocol.ts";

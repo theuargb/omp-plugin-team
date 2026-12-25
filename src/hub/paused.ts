@@ -7,8 +7,8 @@ export class Paused {
   /** `role#instance` → since when. */
   private slots = new Map<string, string>();
 
-  constructor(private readonly file?: string) {
-    if (!file || !existsSync(file)) return;
+  constructor(private readonly file: string) {
+    if (!existsSync(file)) return;
     try {
       this.slots = new Map(Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string>));
     } catch (error) {
@@ -29,6 +29,6 @@ export class Paused {
     if (paused === this.slots.has(key)) return;
     if (paused) this.slots.set(key, isoNow());
     else this.slots.delete(key);
-    if (this.file) writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.slots), null, 1) + "\n");
+    writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.slots), null, 1) + "\n");
   }
 }

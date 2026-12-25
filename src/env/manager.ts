@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { OWNER } from "../config/load.ts";
 import type { CompiledConfig, EnvDef } from "../config/schema.ts";
 import { HttpError } from "../hub/errors.ts";
+import { pidAlive } from "../hub/sessions.ts";
 import { acquire, specsFor } from "../locks/locks.ts";
 import { type CopyDef, envCopies, slotNameOf } from "./copies.ts";
 import { hhmm, names } from "./format.ts";
@@ -32,18 +33,10 @@ export interface EnvDeps {
   deliver(to: { role: string; instance: number }, content: string): void;
   notify(title: string, text: string): void;
   changed(): void;
-  isAlive(pid: number): boolean;
   /** Does the role instance have a live session? */
   live(role: string, instance: number): boolean;
   /** Absolute path of a checkout label (`main`, `implementer#2`); throws HttpError. */
   checkoutPath(label: string): string;
-  now(): Date;
-  /** Ready-probe interval (default 2000). */
-  pollMs?: number;
-  /** SIGTERM → SIGKILL grace (default 30000). */
-  stopGraceMs?: number;
-  /** How long an op waits for its locks (default 2 h). */
-  lockWaitMs?: number;
 }
 
 interface CopyState {
@@ -65,6 +58,12 @@ class OpFailure extends Error {
 
 const RECENT = 20;
 const HOUR_MS = 3_600_000;
+/** Ready-probe interval. */
+const POLL_MS = 2000;
+/** SIGTERM → SIGKILL grace. */
+const GRACE_MS = 30_000;
+/** How long an op waits for its locks. */
+const LOCK_WAIT_MS = 2 * HOUR_MS;
 const CHECK_EVERY_MS = 30_000;
 const GONE_MS = 120_000;
 const ALL_ACTIONS = ["start", "stop", "restart", "run", "hold", "release"] as const;
@@ -99,17 +98,11 @@ export class Environments {
   private readonly lastCheck = new Map<string, number>();
   /** Ops in line for their locks, by id, with what they wait for. A hold sends the op back to the queue, not out of the line. */
   private readonly inLine = new Map<string, string | undefined>();
-  private readonly pollMs: number;
-  private readonly graceMs: number;
-  private readonly lockWaitMs: number;
 
   constructor(
     private readonly deps: EnvDeps,
     private readonly dir: string,
   ) {
-    this.pollMs = deps.pollMs ?? 2000;
-    this.graceMs = deps.stopGraceMs ?? 30_000;
-    this.lockWaitMs = deps.lockWaitMs ?? 2 * HOUR_MS;
     mkdirSync(dir, { recursive: true });
     this.loadRecent();
     this.load();
@@ -162,7 +155,7 @@ export class Environments {
     for (const [name, raw] of Object.entries(data)) {
       const st: CopyState = { services: raw.services ?? {}, source: raw.source, hold: raw.hold, queue: raw.queue ?? [] };
       for (const s of Object.values(st.services)) {
-        const alive = s.pid !== undefined && this.deps.isAlive(s.pid);
+        const alive = s.pid !== undefined && pidAlive(s.pid);
         if (s.phase === "running" && s.pid !== undefined && !alive) {
           Object.assign(s, { phase: "failed", pid: undefined, detail: "exited while the hub was down" });
         } else if (s.phase === "starting") {
@@ -291,7 +284,7 @@ export class Environments {
     if (!(action === "release" && holding) && !this.may(actor, cd, action, input.task)) {
       throw new HttpError(403, `team: ${actor.label} may not ${action} ${cd.name} (allowed: ${this.allowedRoles(cd, action, input.task)})`);
     }
-    const now = this.deps.now();
+    const now = new Date();
     const requester: EnvRequester = { label: actor.label, role: actor.role, instance: actor.instance };
     if (action === "hold") {
       if (st.hold && !holding) {
@@ -484,7 +477,7 @@ export class Environments {
     const old = st.hold;
     const { turnMs } = cd.env;
     if (!turnMs || op.action === "stop" || (old && !old.turn) || !cd.env.serviceOrder.some((n) => this.active(cd, n))) return "";
-    const nowMs = this.deps.now().getTime();
+    const nowMs = Date.now();
     // Starts that queued meanwhile and want just what is up now share the turn.
     const joined = st.queue.filter((o) => o.state === "queued" && o.action === "start" && !o.service && this.serves(cd, o.from));
     const holders = new Map([op, ...joined].flatMap((o) => o.requesters).map((r) => [r.label, { ...r }]));
@@ -551,7 +544,7 @@ export class Environments {
       return;
     }
     op.state = "running";
-    op.startedAt = this.deps.now().toISOString();
+    op.startedAt = new Date().toISOString();
     op.progress = undefined;
     this.touch();
     const t0 = Date.now();
@@ -583,7 +576,7 @@ export class Environments {
         specsFor(this.deps.config()!, this.deps.root, locks),
         { label: `env ${cd.name} (${op.requesters[0].label})`, command: `${op.action}${tgt ? ` ${tgt}` : ""} from ${op.from}`, root: this.deps.root },
         {
-          waitMs: this.lockWaitMs,
+          waitMs: LOCK_WAIT_MS,
           onWait: (text) => {
             this.inLine.set(op.id, text);
             op.progress = text;
@@ -655,7 +648,7 @@ export class Environments {
     const st = this.state(op.copy);
     st.queue = st.queue.filter((o) => o.id !== op.id);
     op.state = ok ? "done" : "failed";
-    op.endedAt = this.deps.now().toISOString();
+    op.endedAt = new Date().toISOString();
     op.result = text;
     op.progress = undefined;
     const list = this.recent.get(op.copy) ?? [];
@@ -786,9 +779,9 @@ export class Environments {
     const def = cd.env.services.get(name)!;
     const log = this.serviceLog(cd.name, name);
     if (existsSync(log)) renameSync(log, `${log}.1`);
-    const since = this.deps.now().toISOString();
+    const since = new Date().toISOString();
     const fail = (detail: string, exitCode?: number): OpFailure => {
-      this.setSvc(cd.name, name, { phase: "failed", since: this.deps.now().toISOString(), exitCode, detail });
+      this.setSvc(cd.name, name, { phase: "failed", since: new Date().toISOString(), exitCode, detail });
       return new OpFailure(`${name} ${detail}`, log);
     };
     const cwd = this.cmdCwd(cd, source);
@@ -826,10 +819,10 @@ export class Environments {
           if (pid !== undefined) killGroup(pid, "SIGKILL");
           throw fail(`not ready after ${fmtDuration(def.readyTimeoutMs)}`);
         }
-        await sleep(this.pollMs);
+        await sleep(POLL_MS);
       }
     }
-    this.setSvc(cd.name, name, { phase: "running", pid, since: this.deps.now().toISOString() });
+    this.setSvc(cd.name, name, { phase: "running", pid, since: new Date().toISOString() });
   }
 
   private async stopService(cd: CopyDef, name: string): Promise<void> {
@@ -837,7 +830,7 @@ export class Environments {
     const cur = this.svc(cd.name, name);
     if (cur.phase === "stopped") return;
     const { pid } = cur;
-    this.setSvc(cd.name, name, { phase: "stopping", pid, since: this.deps.now().toISOString() });
+    this.setSvc(cd.name, name, { phase: "stopping", pid, since: new Date().toISOString() });
     if (def.stop && (cur.phase !== "failed" || def.detached)) {
       const source = this.srcOf(cd.name);
       await runCommand(expand(def.stop, this.vars(cd, source.checkout)), {
@@ -849,11 +842,11 @@ export class Environments {
     }
     if (pid !== undefined) {
       killGroup(pid, "SIGTERM");
-      const until = Date.now() + this.graceMs;
-      while (this.deps.isAlive(pid) && Date.now() < until) await sleep(25);
+      const until = Date.now() + GRACE_MS;
+      while (pidAlive(pid) && Date.now() < until) await sleep(25);
       killGroup(pid, "SIGKILL");
     }
-    this.setSvc(cd.name, name, { phase: "stopped", since: this.deps.now().toISOString() });
+    this.setSvc(cd.name, name, { phase: "stopped", since: new Date().toISOString() });
   }
 
   /** The exit watch of a service this process spawned. */
@@ -863,7 +856,7 @@ export class Environments {
   }
 
   private unexpected(copy: string, name: string, code: number | undefined, detail: string): void {
-    this.setSvc(copy, name, { phase: "failed", since: this.deps.now().toISOString(), exitCode: code, detail });
+    this.setSvc(copy, name, { phase: "failed", since: new Date().toISOString(), exitCode: code, detail });
     this.deps.notify(`env ${copy}`, `${name} ${detail}`);
     const hold = this.state(copy).hold;
     const holders = hold?.holders.filter((h) => h.role !== OWNER) ?? [];
@@ -880,7 +873,7 @@ export class Environments {
     if (!config) return;
     const copies = this.copies();
     let moved = false;
-    const nowMs = this.deps.now().getTime();
+    const nowMs = Date.now();
 
     for (const [name, st] of [...this.states]) {
       const cd = copies.find((c) => c.name === name);
@@ -889,7 +882,7 @@ export class Environments {
         const pids = Object.values(st.services).flatMap((s) => (s.pid !== undefined ? [s.pid] : []));
         for (const pid of pids) {
           killGroup(pid, "SIGTERM");
-          setTimeout(() => killGroup(pid, "SIGKILL"), this.graceMs).unref();
+          setTimeout(() => killGroup(pid, "SIGKILL"), GRACE_MS).unref();
         }
         this.states.delete(name);
         this.deps.notify("env", `${name} is no longer configured${pids.length ? "; its processes were stopped" : ""}`);
@@ -900,7 +893,7 @@ export class Environments {
         if (s.phase !== "running") continue;
         const def = cd.env.services.get(svcName);
         if (s.pid !== undefined) {
-          if (!this.deps.isAlive(s.pid)) {
+          if (!pidAlive(s.pid)) {
             const code = this.exits.get(s.pid);
             this.unexpected(name, svcName, code, code !== undefined ? `exited ${code}` : "exited");
             moved = true;

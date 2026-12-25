@@ -51,7 +51,6 @@ export class Sessions {
 
   constructor(
     private readonly config: () => CompiledConfig,
-    private readonly isAlive: (pid: number) => boolean = pidAlive,
   ) {}
 
   register(req: RegisterRequest): Session {
@@ -121,7 +120,7 @@ export class Sessions {
 
   /** Drops dead or silent sessions; returns them. */
   sweep(now = Date.now()): Session[] {
-    const gone = this.all().filter((s) => !this.isAlive(s.pid) || (s.polls === 0 && now - s.lastSeen > STALE_MS));
+    const gone = this.all().filter((s) => !pidAlive(s.pid) || (s.polls === 0 && now - s.lastSeen > STALE_MS));
     for (const s of gone) this.drop(s.key);
     return gone;
   }

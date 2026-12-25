@@ -59,11 +59,10 @@ export class Inbox {
    */
   constructor(
     private readonly sessions: Sessions,
-    private readonly files?: { inbox: string; acks: string },
-    private readonly onStranded?: (item: InboxItem) => void,
-    private readonly isPaused: (slot: { role: string; instance: number }) => boolean = () => false,
+    private readonly files: { inbox: string; acks: string },
+    private readonly onStranded: (item: InboxItem) => void,
+    private readonly isPaused: (slot: { role: string; instance: number }) => boolean,
   ) {
-    if (!files) return;
     mkdirSync(dirname(files.inbox), { recursive: true });
     const items = readLines<InboxItem>(files.inbox);
     const acks = readLines<{ id: string; instance?: number; at?: string }>(files.acks);
@@ -83,7 +82,7 @@ export class Inbox {
     this.pending.set(item.id, item);
     this.recent.push(item);
     if (this.recent.length > RECENT_ITEMS) this.taken.delete(this.recent.shift()!.id);
-    if (this.files) appendFileSync(this.files.inbox, JSON.stringify(item) + "\n");
+    appendFileSync(this.files.inbox, JSON.stringify(item) + "\n");
     this.deliver(item);
     return item;
   }
@@ -96,12 +95,12 @@ export class Inbox {
     if (item.to.instance !== undefined) {
       const target = this.sessions.instance(item.to.role, item.to.instance);
       if (target) this.sessions.wake(target);
-      else this.onStranded?.(item);
+      else this.onStranded(item);
       return target;
     }
     const live = this.sessions.ofRole(item.to.role);
     if (!live.length) {
-      this.onStranded?.(item);
+      this.onStranded(item);
       return undefined;
     }
     const candidates = live.filter((s) => !this.isPaused(s));
@@ -121,7 +120,7 @@ export class Inbox {
   rebalance(): void {
     for (const item of this.pending.values()) {
       if (item.to.instance !== undefined) {
-        if (!this.sessions.instance(item.to.role, item.to.instance)) this.onStranded?.(item);
+        if (!this.sessions.instance(item.to.role, item.to.instance)) this.onStranded(item);
         continue;
       }
       const key = this.assigned.get(item.id);
@@ -169,7 +168,7 @@ export class Inbox {
       if (this.recent.some((i) => i.id === id)) this.taken.set(id, { instance: session.instance, at });
       lines.push(JSON.stringify({ id, sessionId: session.sessionId, instance: session.instance, at }) + "\n");
     }
-    if (this.files && lines.length) appendFileSync(this.files.acks, lines.join(""));
+    if (lines.length) appendFileSync(this.files.acks, lines.join(""));
   }
 
   pendingForRole(role: string): number {

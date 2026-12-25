@@ -32,8 +32,8 @@ const slot = (role: string, instance: number) => `${role}#${instance}`;
 export class Roster {
   private entries: Stored = {};
 
-  constructor(private readonly file?: string) {
-    if (!file || !existsSync(file)) return;
+  constructor(private readonly file: string) {
+    if (!existsSync(file)) return;
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
       if (raw && typeof raw === "object" && !Array.isArray(raw)) this.entries = raw as Stored;
@@ -105,7 +105,7 @@ export class Roster {
   }
 
   private save(): void {
-    if (this.file) writeFileSync(this.file, JSON.stringify(this.entries, null, 1) + "\n");
+    writeFileSync(this.file, JSON.stringify(this.entries, null, 1) + "\n");
   }
 }
 

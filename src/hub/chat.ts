@@ -68,10 +68,9 @@ export class ChatLog {
 
   /** `inbox`: the messages kept before the chat existed, taken over once. */
   constructor(
-    private readonly file: string | undefined,
+    private readonly file: string,
     inbox: () => { item: InboxItem; to: string }[],
   ) {
-    if (!file) return;
     if (!existsSync(file)) {
       this.messages = inbox().map(({ item, to }) => fromInbox(item, to));
       mkdirSync(dirname(file), { recursive: true });
@@ -91,7 +90,7 @@ export class ChatLog {
   append(input: Omit<ChatMessage, "id" | "at">): ChatMessage {
     const message = { id: randomUUID(), at: new Date().toISOString(), ...input };
     this.messages.push(message);
-    if (this.file) appendFileSync(this.file, JSON.stringify(message) + "\n");
+    appendFileSync(this.file, JSON.stringify(message) + "\n");
     return message;
   }
 }
@@ -115,7 +114,6 @@ export class ChatFeed {
     private readonly root: string,
     private readonly log: ChatLog,
     private readonly sources: () => ChatSource[],
-    private readonly locate: (sessionId: string) => Promise<string | undefined>,
   ) {}
 
   /**
@@ -171,7 +169,7 @@ export class ChatFeed {
     const known = this.transcripts.get(source.sessionId);
     if (known && (await known.refresh())) return known;
     this.transcripts.delete(source.sessionId);
-    const path = await this.locate(source.sessionId);
+    const path = await locateSession(source.sessionId);
     if (!path) return undefined;
     const transcript = new Transcript(path, source.cwd, this.root);
     if (!(await transcript.refresh())) return undefined;
