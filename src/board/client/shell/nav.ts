@@ -11,6 +11,7 @@ import {
   WaypointsIcon,
 } from "lucide-react";
 import type { BoardData } from "../api.ts";
+import { waitsOnOwner } from "../views/cards/helpers.ts";
 
 export type NavPath = "/cards" | "/board" | "/workflow" | "/sources" | "/team" | "/town" | "/envs" | "/schedules" | "/reports";
 
@@ -29,7 +30,7 @@ export const PROJECT_ONLY: NavPath[] = ["/board", "/workflow", "/sources", "/env
 
 export function navGroups(boards: BoardData[], all: boolean): NavItem[][] {
   const sum = (f: (d: BoardData) => number) => boards.reduce((n, d) => n + f(d), 0);
-  const pings = sum((d) => d.cards.filter((c) => c.ownerPing).length);
+  const pings = sum((d) => d.cards.filter(waitsOnOwner).length);
   const failed = sum((d) => d.environments.reduce((n, e) => n + e.services.filter((s) => s.phase === "failed").length, 0));
   const running = sum((d) => d.schedules.filter((s) => s.current).length);
   const sessions = sum((d) => d.who.sessions.length);

@@ -15,16 +15,22 @@ export function visible(cards: BoardCard[], f: Filters): BoardCard[] {
     (c) =>
       (!f.prefix || c.id.startsWith(`${f.prefix}-`)) &&
       (!q || `${c.id} ${c.title}`.toLowerCase().includes(q)) &&
-      (!f.waits || c.ownerPing) &&
+      (!f.waits || waitsOnOwner(c)) &&
       (!f.next || (f.next === "-" ? c.next === null : c.next === f.next)) &&
       (!f.assignee || (f.assignee === "-" ? !c.assignee : c.assignee === f.assignee)) &&
       (!f.status || c.status === f.status),
   );
 }
 
-/** Owner pings first, then severity, then most recent. */
+/** A comment asks the owner, or the checklist waits for his ticks. */
+export const waitsOnOwner = (c: BoardCard): boolean => c.ownerPing || c.ownerWaits;
+
+/** What holds the card back, for "after …" and "once … clear". */
+export const blockedText = (c: BoardCard): string => c.blockedBy.map((id) => (id === "owner" ? "your tick" : id)).join(", ");
+
+/** Cards waiting on the owner first, then severity, then most recent. */
 export const byPriority = (a: BoardCard, b: BoardCard): number =>
-  Number(b.ownerPing) - Number(a.ownerPing) ||
+  Number(waitsOnOwner(b)) - Number(waitsOnOwner(a)) ||
   String(a.severity ?? "~").localeCompare(String(b.severity ?? "~")) ||
   String(b.at).localeCompare(String(a.at));
 

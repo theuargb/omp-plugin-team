@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { HubClient } from "../src/client/hub-client.ts";
 import type { BoardData } from "../src/hub/hub.ts";
 import type { PollResponse, RegisterResponse } from "../src/shared/protocol.ts";
-import { card, fixtureRoot, spawnHub } from "./helpers.ts";
+import { card, fixtureRoot, PLAN, spawnHub } from "./helpers.ts";
 
 let root: string;
 let base: string;
@@ -18,7 +18,7 @@ const register = (role: string) => client.post<RegisterResponse>("/sessions/regi
 const move = (key: string, to: string) => client.post("/cards/move", { key, id: "T-0001", to, note: `to ${to}` });
 
 beforeAll(async () => {
-  root = fixtureRoot([card("T-0001", "open"), card("R-0001", "handed-off", { by: "implementer" })]);
+  root = fixtureRoot([card("T-0001", "open", { checklist: PLAN }), card("R-0001", "handed-off", { by: "implementer" })]);
   const hub = await spawnHub(root);
   ({ proc, client } = hub);
   base = `${hub.board}api/p/${hub.project}/`;
@@ -34,6 +34,7 @@ describe("team board payload", () => {
     await move(impl.key, "in-progress");
     const slot = (b: BoardData) => b.crew.find((c) => c.label === "implementer#1");
     expect(slot(await board())?.focus).toBe("T-0001");
+    await client.post("/cards/checklist", { key: impl.key, id: "T-0001", done: [1] });
     await move(impl.key, "handed-off");
     const after = await board();
     expect(slot(after)?.focus).toBeUndefined();

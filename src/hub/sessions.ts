@@ -14,6 +14,8 @@ export interface Session {
   busy: boolean;
   /** When the current turn started (busy only). */
   busySince?: number;
+  /** When the last turn ended, or the session registered (idle only). */
+  idleSince?: number;
   /** A stuck notice was sent for the current turn. */
   stuckNotified: boolean;
   lastSeen: number;
@@ -73,6 +75,7 @@ export class Sessions {
       instance,
       busy: !Number.isNaN(busySince),
       busySince: Number.isNaN(busySince) ? undefined : busySince,
+      idleSince: Number.isNaN(busySince) ? Date.now() : undefined,
       stuckNotified: false,
       lastSeen: Date.now(),
       polls: 0,

@@ -8,6 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { ProjectDot, useScopeBoards, useSwitchProject } from "@/project.ts";
 import { Time } from "@/shell/Time.tsx";
+import { CardChips } from "./Checklist.tsx";
+import { waitsOnOwner } from "./helpers.ts";
 
 export function AllCards() {
   const boards = useScopeBoards();
@@ -22,7 +24,7 @@ export function AllCards() {
       .flatMap(({ project, data }) =>
         (data?.cards ?? []).map((card) => ({ project, card, down: !!card.next && !data!.who.sessions.some((s) => s.role === card.next) })),
       )
-      .filter(({ card }) => (!active || card.next !== null || card.ownerPing) && (!needle || `${card.id} ${card.title ?? ""}`.toLowerCase().includes(needle)))
+      .filter(({ card }) => (!active || card.next !== null || waitsOnOwner(card)) && (!needle || `${card.id} ${card.title ?? ""}`.toLowerCase().includes(needle)))
       .sort((a, b) => String(b.card.at).localeCompare(String(a.card.at)));
   }, [boards, active, q]);
   return (
@@ -71,9 +73,11 @@ export function AllCards() {
                     </span>
                   </td>
                   <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap text-muted-foreground">{card.id}</td>
-                  <td className="max-w-0 truncate px-3 py-1.5 w-full">
-                    {card.title ? String(card.title) : <span className="text-muted-foreground">(untitled)</span>}
-                    {card.ownerPing && <span className="ml-2 rounded bg-warn/15 px-1.5 text-[11px] leading-5 text-warn">waits on you</span>}
+                  <td className="w-full max-w-0 px-3 py-1.5">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate">{card.title ? String(card.title) : <span className="text-muted-foreground">(untitled)</span>}</span>
+                      <CardChips card={card} />
+                    </span>
                   </td>
                   <td className="px-3 py-1.5 whitespace-nowrap">{card.status}</td>
                   <td className={cn("px-3 py-1.5 whitespace-nowrap", down ? "text-warn" : "text-muted-foreground")} title={down ? `no live ${card.next} session` : undefined}>

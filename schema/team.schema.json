@@ -99,6 +99,37 @@
               "start",
               "queue"
             ]
+          },
+          "seed": {
+            "description": "Turns on one context per card: the hub hands the role its cards one by one, and each new context forks a small saved session in which the role's model has read these files. Rebuilt when the model, the prompt or a file changes.",
+            "type": "object",
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Root-relative markdown file: what the model is asked to do with the files."
+              },
+              "files": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Root-relative files the seed reads (the project's overview)."
+              }
+            },
+            "required": [
+              "prompt",
+              "files"
+            ],
+            "additionalProperties": false
+          },
+          "cards": {
+            "description": "Cards one context may work (needs `seed`). Default 1.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
           }
         },
         "required": [
@@ -428,6 +459,68 @@
       },
       "required": [
         "clearedAt"
+      ],
+      "additionalProperties": false
+    },
+    "checklist": {
+      "description": "Card checklists: each item is ticked to implement and ticked done; items added after the start wait for the owner's tick.",
+      "type": "object",
+      "properties": {
+        "doing": {
+          "type": "string",
+          "pattern": "^[a-z][a-z-]*$",
+          "description": "The status a card is built in; entering it needs a ticked, unfinished item."
+        },
+        "waits": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          },
+          "description": "Statuses a card is taken from, in pick-up order; there, a card whose checklist has nothing left to build waits for the owner."
+        },
+        "done": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          },
+          "description": "Statuses a role may enter only with every ticked item done."
+        },
+        "proposals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "description": "Roles whose items wait for the owner's tick from the start."
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "description": "Roles whose items are ticked at once."
+        },
+        "frozen": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Card fields only the owner edits once the card was started."
+        }
+      },
+      "required": [
+        "doing",
+        "waits",
+        "done",
+        "proposals",
+        "reviewers",
+        "frozen"
       ],
       "additionalProperties": false
     },

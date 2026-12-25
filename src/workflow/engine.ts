@@ -3,12 +3,12 @@ import { OWNER } from "../config/load.ts";
 import type { CompiledConfig } from "../config/schema.ts";
 import { isoNow } from "../shared/time.ts";
 import { matches, prefixOf } from "./conditions.ts";
-import { type Actor, type Card, type Comment, WorkflowError } from "./types.ts";
+import { type Actor, type Card, type ChecklistItem, type Comment, WorkflowError } from "./types.ts";
 
 export type Delivery = "wake" | "queue";
 
 /** Card fields only the engine writes. */
-export const RESERVED_FIELDS = ["id", "status", "by", "at", "note", "comments", "actors"] as const;
+export const RESERVED_FIELDS = ["id", "status", "by", "at", "note", "comments", "actors", "checklist", "startedAt"] as const;
 
 const isOwner = (actor: Actor) => actor.role === OWNER;
 
@@ -47,6 +47,21 @@ export function blockers(config: CompiledConfig, card: Card, byId: ReadonlyMap<s
   });
 }
 
+const actionable = (item: ChecklistItem) => item.todo && !item.done;
+
+/** Unticked items the owner has not decided on. */
+export const toDecide = (card: Card): ChecklistItem[] => (card.checklist ?? []).filter((i) => !i.todo && !i.owner);
+
+/**
+ * What the card waits for before its next owner acts: unfinished dependencies, plus `owner` when it would be taken
+ * now but its checklist has nothing ticked left to build.
+ */
+export function waitsFor(config: CompiledConfig, card: Card, byId: ReadonlyMap<string, Card>): string[] {
+  const waiting = blockers(config, card, byId);
+  if (config.raw.checklist?.waits.includes(card.status) && card.checklist?.length && !card.checklist.some(actionable)) waiting.push(OWNER);
+  return waiting;
+}
+
 /** Rejects a `dependsOn` that is not a list of other existing card ids (only when the config tracks dependencies). */
 export function checkDependsOn(config: CompiledConfig, card: Card, exists: (id: string) => boolean): void {
   if (!config.raw.dependsOn || card.dependsOn === undefined) return;
@@ -83,6 +98,21 @@ function checkAssignee(config: CompiledConfig, assignee: string) {
   }
 }
 
+/** What the checklist asks before an agent moves the card to `to`. */
+function checkChecklist(config: CompiledConfig, card: Card, to: string): void {
+  const rules = config.raw.checklist;
+  if (!rules) return;
+  const items = card.checklist ?? [];
+  if (to === rules.doing) {
+    if (!items.length) throw new WorkflowError("team: add your plan first (team_card_checklist add), one item per result");
+    if (!items.some(actionable)) throw new WorkflowError(`team: nothing on ${card.id} is marked [to implement]; the owner decides`);
+  }
+  const open = items.filter(actionable);
+  if (rules.done.includes(to) && open.length) {
+    throw new WorkflowError(`team: ${card.id} still has items [to implement]: ${open.map((i) => i.id).join(", ")}. Finish them or end the turn`);
+  }
+}
+
 function stamp(card: Card, actor: Actor, to: string, note: string): Card {
   const next: Card = { ...card, status: to, by: actor.role, at: isoNow(), note };
   if (!isOwner(actor)) next.actors = { ...card.actors, [actor.role]: actor.instance };
@@ -99,7 +129,9 @@ export function planMove(config: CompiledConfig, actor: Actor, card: Card, to: s
       `team: ${actor.role} may not move ${card.id} from ${card.status} to ${to}. You may move it to: ${allowed.length ? allowed.join(", ") : "nothing"}.`,
     );
   }
+  if (!isOwner(actor)) checkChecklist(config, card, to);
   const next = stamp(card, actor, to, note.trim());
+  if (to === config.raw.checklist?.doing) next.startedAt ??= next.at;
   if (assignee !== undefined) {
     if (!mayAssign(config, actor, card)) throw new WorkflowError(`team: ${actor.role} may not set assignee`);
     if (assignee === null || assignee === "") delete next.assignee;
@@ -120,6 +152,8 @@ export interface CreateInput {
   flow?: string;
   fields?: Record<string, unknown>;
   note?: string;
+  /** Texts of the checklist's first items. */
+  checklist?: string[];
 }
 
 /** Statuses `actor` may file a card in, given the card's flow. */
@@ -149,6 +183,9 @@ export function planCreate(config: CompiledConfig, actor: Actor, input: CreateIn
     }
   }
   if (input.assignee) checkAssignee(config, input.assignee);
+  if (config.raw.checklist?.proposals.includes(actor.role) && !input.checklist?.length) {
+    throw new WorkflowError("team: list the proposed changes as checklist items; the owner ticks what to build");
+  }
   const card: Card = {
     id,
     title: input.title.trim(),
@@ -162,7 +199,62 @@ export function planCreate(config: CompiledConfig, actor: Actor, input: CreateIn
     ...input.fields,
   };
   if (!isOwner(actor)) card.actors = { [actor.role]: actor.instance };
-  return card;
+  return input.checklist?.length ? planChecklist(config, actor, card, { add: input.checklist }) : card;
+}
+
+export interface ChecklistChange {
+  add?: string[];
+  done?: number[];
+  undone?: number[];
+  /** The rest is the owner's alone. */
+  todo?: number[];
+  untodo?: number[];
+  remove?: number[];
+  edit?: { id: number; text: string }[];
+}
+
+/** Changes the card's checklist; status, by, at and note stay. */
+export function planChecklist(config: CompiledConfig, actor: Actor, card: Card, change: ChecklistChange): Card {
+  const rules = config.raw.checklist;
+  if (!rules) throw new WorkflowError("team: this team has no card checklists (`checklist` in team.jsonc)");
+  const { add = [], done = [], undone = [], todo = [], untodo = [], remove = [], edit = [] } = change;
+  if (![add, done, undone, todo, untodo, remove, edit].some((list) => list.length)) throw new WorkflowError("team: nothing to change on the checklist");
+  if (!isOwner(actor) && [todo, untodo, remove, edit].some((list) => list.length)) {
+    throw new WorkflowError("team: only the owner changes what is to implement");
+  }
+  const items = new Map((card.checklist ?? []).map((i) => [i.id, { ...i }]));
+  const item = (id: number): ChecklistItem => {
+    const found = items.get(id);
+    if (!found) throw new WorkflowError(`team: ${card.id} has no checklist item ${id}`);
+    return found;
+  };
+  const text = (value: string): string => {
+    if (!value.trim()) throw new WorkflowError("team: a checklist item needs text");
+    return value.trim().replace(/\s*\r?\n\s*/g, " ");
+  };
+  for (const id of todo) Object.assign(item(id), { todo: true, owner: true });
+  for (const id of untodo) Object.assign(item(id), { todo: false, done: false, owner: true });
+  for (const e of edit) item(e.id).text = text(e.text);
+  for (const id of undone) item(id).done = false;
+  for (const id of done) {
+    const target = item(id);
+    if (!target.todo) throw new WorkflowError(`team: item ${id} is not marked [to implement]; the owner decides`);
+    target.done = true;
+  }
+  const proposal = rules.proposals.includes(actor.role) || [...items.values()].some((i) => rules.proposals.includes(i.by));
+  const ticked = isOwner(actor) || rules.reviewers.includes(actor.role) || (!card.startedAt && !proposal);
+  let id = Math.max(0, ...items.keys());
+  for (const line of add) {
+    id++;
+    items.set(id, { id, text: text(line), todo: ticked, done: false, by: actor.role, ...(isOwner(actor) && { owner: true as const }) });
+  }
+  for (const gone of remove) {
+    item(gone);
+    items.delete(gone);
+  }
+  const next: Card = { ...card, checklist: [...items.values()] };
+  if (!items.size) delete next.checklist;
+  return next;
 }
 
 /** The prefix a new card gets: the given one (must be the actor's, unless owner) or the actor's only prefix. */
@@ -229,6 +321,9 @@ export function planUpdate(
     }
     if (key === "title" && unset.includes(key)) throw new WorkflowError("team: a card needs a title");
     if (!isOwner(actor) && filer !== actor.role) throw new WorkflowError(`team: only ${filer ?? "the filer"} edits ${key} on ${card.id}`);
+    if (!isOwner(actor) && card.startedAt && config.raw.checklist?.frozen.includes(key)) {
+      throw new WorkflowError(`team: ${card.id} is being built; add a checklist item, the owner decides`);
+    }
   }
   for (const [key, value] of Object.entries(set)) {
     if (key === "assignee") {

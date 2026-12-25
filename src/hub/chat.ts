@@ -41,6 +41,8 @@ export interface ChatSource {
   label: string;
   sessionId: string;
   cwd: string;
+  /** Its own start in milliseconds: a forked context repeats its seed's turns, which are older. */
+  from?: number;
 }
 
 /** A message inbox item (as it is delivered to the agent) back to the message the sender wrote. */
@@ -144,7 +146,9 @@ export class ChatFeed {
       for (;;) {
         const items = [
           ...this.log.messages.map((m) => ({ at: Date.parse(m.at), item: { kind: "message", ...m } as ChatItem })),
-          ...open.flatMap(({ source, transcript }) => transcript.items().map((i) => ({ at: i.at, item: chatItem(source, i) }))),
+          ...open.flatMap(({ source, transcript }) =>
+            transcript.items().flatMap((i) => (source.from !== undefined && i.at < source.from ? [] : [{ at: i.at, item: chatItem(source, i) }])),
+          ),
         ]
           .filter((i) => i.at < before && (since === undefined || i.at >= since))
           .sort((a, b) => a.at - b.at);

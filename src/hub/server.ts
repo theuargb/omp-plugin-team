@@ -8,6 +8,7 @@ import { CONFIG_FILE } from "../shared/paths.ts";
 import { CONFIG_HEADER, ROOT_HEADER, type SessionProblem } from "../shared/protocol.ts";
 import type { Daemon } from "./daemon.ts";
 import { HttpError } from "./errors.ts";
+import type { ChecklistChange } from "../workflow/engine.ts";
 import { type Hub, OWNER_ACTOR, toHttpError } from "./hub.ts";
 import { sources } from "./sources.ts";
 
@@ -35,6 +36,32 @@ const optRecord = (v: unknown, name: string): Record<string, unknown> | undefine
   if (typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, `team: ${name} must be a JSON object`);
   return v as Record<string, unknown>;
 };
+
+/** The checklist change in a request body; the engine checks who may do what. */
+function checklistChange(b: Record<string, unknown>): ChecklistChange {
+  const ids = (name: string): number[] | undefined => {
+    const v = b[name];
+    if (v === undefined || v === null) return undefined;
+    if (!Array.isArray(v) || !v.every((x) => Number.isInteger(x))) throw new HttpError(400, `team: ${name} must be an array of item numbers`);
+    return v as number[];
+  };
+  const edit = b.edit ?? [];
+  if (!Array.isArray(edit)) throw new HttpError(400, "team: edit must be an array of {id, text}");
+  return {
+    add: optStrings(b.add, "add"),
+    done: ids("done"),
+    undone: ids("undone"),
+    todo: ids("todo"),
+    untodo: ids("untodo"),
+    remove: ids("remove"),
+    edit: edit.map((e: unknown) => {
+      const item = optRecord(e, "edit") ?? {};
+      if (!Number.isInteger(item.id)) throw new HttpError(400, "team: edit needs the item's id");
+      return { id: item.id as number, text: str(item.text, "text") };
+    }),
+  };
+}
+
 const optInstance = (v: unknown): number | undefined => {
   if (v === undefined || v === null || v === "") return undefined;
   if (typeof v !== "number") throw new HttpError(400, "team: instance must be a number");
@@ -80,7 +107,10 @@ async function cardOp(hub: Hub, op: string, b: Record<string, unknown>, actor: {
         flow: optStr(b.flow),
         fields: optRecord(b.fields, "fields"),
         note: optStr(b.note),
+        checklist: optStrings(b.checklist, "checklist"),
       });
+    case "checklist":
+      return hub.checklistCard(actor, str(b.id, "id"), checklistChange(b));
     case "move":
       return hub.moveCard(actor, {
         id: str(b.id, "id"),
@@ -163,7 +193,9 @@ export async function handleSocket(hub: Hub, req: Request): Promise<Response> {
   if (method === "GET" && url.pathname === "/who") return json(hub.who());
   if (method === "POST" && url.pathname === "/launch") {
     const b = await body(req);
-    return json(hub.launchPlan(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true }));
+    const plan = hub.launchPlan(str(b.role, "role"), { instance: optInstance(b.instance), fresh: b.fresh === true });
+    if (!plan.resumed) plan.fork = await hub.seed(plan.role);
+    return json(plan);
   }
   if (method === "GET" && url.pathname === "/roster") return json({ roster: hub.rosterView() });
   if (method === "POST" && url.pathname === "/roster/adopt") {

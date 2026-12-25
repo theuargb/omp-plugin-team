@@ -1,7 +1,23 @@
 // Board client: display helpers shared by the views.
 
 /** Card keys the workflow engine owns (never edited as fields). */
-export const RESERVED = ["id", "status", "by", "at", "note", "comments", "actors", "next", "column", "drops", "ownerPing"];
+export const RESERVED = [
+  "id",
+  "status",
+  "by",
+  "at",
+  "note",
+  "comments",
+  "actors",
+  "checklist",
+  "startedAt",
+  "next",
+  "column",
+  "drops",
+  "ownerPing",
+  "ownerWaits",
+  "blockedBy",
+];
 
 /** UTC timestamp as `YYYY-MM-DD HH:MM`. */
 export const when = (v: unknown): string => (v ? String(v).replace("T", " ").replace(/:\d\dZ$/, "") : "");

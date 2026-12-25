@@ -7,7 +7,7 @@ export interface CardEvent {
   at: string;
   /** Label of the acting session (`implementer#2`, `owner`), or the card's `by` for external changes. */
   actor: string;
-  op: "create" | "move" | "comment" | "update" | "external";
+  op: "create" | "move" | "comment" | "update" | "checklist" | "external";
   id: string;
   from?: string;
   to?: string;

@@ -30,6 +30,9 @@ export function NewCardDialog({ data }: { data: BoardData }) {
         assignee: f("assignee"),
         note: f("note"),
         fields: f("description") ? { description: f("description") } : undefined,
+        checklist: f("checklist")
+          .split("\n")
+          .filter((line) => line.trim()),
       });
       setNewCardOpen(false);
       // The pane closes for a card the board does not have yet: load it first.
@@ -87,6 +90,7 @@ export function NewCardDialog({ data }: { data: BoardData }) {
           )}
           {field("note", <Input name="note" />)}
           {field("description", <Textarea name="description" rows={6} />)}
+          {data.checklists && field("checklist", <Textarea name="checklist" rows={3} placeholder="What to implement, one item per line" />)}
           <DialogFooter>
             <Button type="submit">Create</Button>
           </DialogFooter>

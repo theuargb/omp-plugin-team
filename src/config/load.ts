@@ -67,7 +67,16 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
     const other = tags.get(def.tag);
     if (other) fail(`roles.${name}.tag`, `tag ${def.tag} is also used by ${other}`);
     tags.set(def.tag, name);
-    roles.set(name, { name, ...def, maxInstances: def.maxInstances ?? 1, worktree: def.worktree ?? false, whenStopped: def.whenStopped ?? "queue" });
+    if (def.cards !== undefined && !def.seed) fail(`roles.${name}.cards`, "cards needs seed");
+    if (def.seed && !raw.checklist) fail(`roles.${name}.seed`, "seed needs checklist");
+    roles.set(name, {
+      name,
+      ...def,
+      maxInstances: def.maxInstances ?? 1,
+      worktree: def.worktree ?? false,
+      whenStopped: def.whenStopped ?? "queue",
+      cards: def.cards ?? 1,
+    });
   }
   if (!roles.size) fail("roles", "at least one role is needed");
 
@@ -115,6 +124,14 @@ function compile(raw: RawConfig, source: string): CompiledConfig {
   });
   (raw.assigners ?? []).forEach((r, i) => role(`assigners[${i}]`, r));
   raw.dependsOn?.clearedAt.forEach((s, i) => status(`dependsOn.clearedAt[${i}]`, s));
+  if (raw.checklist) {
+    const { doing, waits, done, proposals, reviewers } = raw.checklist;
+    status("checklist.doing", doing);
+    waits.forEach((s, i) => status(`checklist.waits[${i}]`, s));
+    done.forEach((s, i) => status(`checklist.done[${i}]`, s));
+    proposals.forEach((r, i) => role(`checklist.proposals[${i}]`, r));
+    reviewers.forEach((r, i) => role(`checklist.reviewers[${i}]`, r));
+  }
   for (const [verb, def] of Object.entries(raw.verbs ?? {})) {
     def.to?.forEach((r, j) => role(`verbs.${verb}.to[${j}]`, r));
     def.from?.forEach((r, j) => role(`verbs.${verb}.from[${j}]`, r));

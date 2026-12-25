@@ -22,7 +22,8 @@ import { RESERVED } from "@/format.ts";
 import { act, fail } from "@/notify.ts";
 import { Time } from "@/shell/Time.tsx";
 import { cardEventText } from "../../../../shared/activity.ts";
-import { commentsOf } from "./helpers.ts";
+import { Checklist } from "./Checklist.tsx";
+import { blockedText, commentsOf } from "./helpers.ts";
 import { roleEmoji, SevIcon, StatusIcon, useStatusShapes } from "./icons.tsx";
 import { useMoveCard } from "./useMoveCard.ts";
 
@@ -212,7 +213,7 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
         <dt className="text-xs text-muted-foreground">Next</dt>
         <dd className={prop}>
           {c.next ? role(c.next) : <span className="text-muted-foreground">nobody</span>}
-          {c.next && c.blockedBy.length > 0 && <span className="text-muted-foreground"> once {c.blockedBy.join(", ")} clear</span>}
+          {c.next && c.blockedBy.length > 0 && <span className="text-muted-foreground"> after {blockedText(c)}</span>}
         </dd>
         {c.severity && (
           <>
@@ -237,6 +238,7 @@ function CardBody({ data, card: c }: { data: BoardData; card: BoardCard }) {
       {c.note && (
         <blockquote className="border-l-2 pl-3 whitespace-pre-wrap break-words text-muted-foreground">{c.note}</blockquote>
       )}
+      {data.checklists && <Checklist card={c} />}
       {fields.length > 0 && (
         <section className="flex flex-col gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">Fields</h3>

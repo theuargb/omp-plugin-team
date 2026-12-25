@@ -11,12 +11,15 @@ export interface RosterEntry {
   at: string;
   /** The working directory the session was bound in (absent: the team root). */
   cwd?: string;
+  /** Cards this context worked (absent: a session from before contexts were counted, or an adopted one). */
+  cards?: string[];
 }
 
 interface SlotSession {
   sessionId: string;
   at: string;
   cwd?: string;
+  cards?: string[];
 }
 
 /** Without `sessionId` the slot only has history (its session was forgotten or moved to another slot). */
@@ -41,10 +44,11 @@ export class Roster {
 
   get(role: string, instance: number): RosterEntry | undefined {
     const e = this.entries[slot(role, instance)];
-    return e?.sessionId && e.at ? { role, instance, sessionId: e.sessionId, at: e.at, cwd: e.cwd } : undefined;
+    return e?.sessionId && e.at ? { role, instance, sessionId: e.sessionId, at: e.at, cwd: e.cwd, ...(e.cards && { cards: e.cards }) } : undefined;
   }
 
-  set(role: string, instance: number, sessionId: string, cwd?: string): void {
+  /** `fresh`: a session new to the slot starts with no cards worked (seeded roles). */
+  set(role: string, instance: number, sessionId: string, cwd?: string, fresh = false): void {
     const key = slot(role, instance);
     let changed = false;
     for (const [k, e] of Object.entries(this.entries)) {
@@ -58,10 +62,19 @@ export class Roster {
     if (entry?.sessionId !== sessionId || (cwd !== undefined && entry.cwd !== cwd)) {
       const same = entry?.sessionId === sessionId;
       const previous = same ? entry.previous : retired(entry)?.filter((s) => s.sessionId !== sessionId);
-      this.entries[key] = { sessionId, at: (same && entry.at) || isoNow(), ...(cwd !== undefined && { cwd }), ...(previous?.length && { previous }) };
+      const cards = same ? entry.cards : fresh ? [] : undefined;
+      this.entries[key] = { sessionId, at: (same && entry.at) || isoNow(), ...(cwd !== undefined && { cwd }), ...(cards && { cards }), ...(previous?.length && { previous }) };
       changed = true;
     }
     if (changed) this.save();
+  }
+
+  /** The slot's current context works `id`. */
+  addCard(role: string, instance: number, id: string): void {
+    const cards = this.entries[slot(role, instance)]?.cards;
+    if (!cards || cards.includes(id)) return;
+    cards.push(id);
+    this.save();
   }
 
   forget(role: string, instance: number): boolean {
@@ -80,8 +93,8 @@ export class Roster {
   }
 
   /** Every session a slot ever ran, current and earlier. */
-  history(): { role: string; instance: number; sessionId: string; cwd?: string }[] {
-    return this.slots().flatMap(({ key, role, instance }) => (retired(this.entries[key]) ?? []).map(({ sessionId, cwd }) => ({ role, instance, sessionId, cwd })));
+  history(): RosterEntry[] {
+    return this.slots().flatMap(({ key, role, instance }) => (retired(this.entries[key]) ?? []).map((s) => ({ role, instance, ...s })));
   }
 
   private slots(): { key: string; role: string; instance: number }[] {
@@ -99,6 +112,6 @@ export class Roster {
 /** The slot's sessions once its current one is no longer current, oldest first. */
 function retired(entry: Stored[string] | undefined): SlotSession[] | undefined {
   if (!entry?.sessionId || !entry.at) return entry?.previous;
-  const { sessionId, at, cwd } = entry;
-  return [...(entry.previous ?? []), { sessionId, at, ...(cwd !== undefined && { cwd }) }].slice(-KEEP_PREVIOUS);
+  const { sessionId, at, cwd, cards } = entry;
+  return [...(entry.previous ?? []), { sessionId, at, ...(cwd !== undefined && { cwd }), ...(cards && { cards }) }].slice(-KEEP_PREVIOUS);
 }

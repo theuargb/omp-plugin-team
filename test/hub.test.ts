@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { HubClient, HubError } from "../src/client/hub-client.ts";
 import { homeFiles, socketPath } from "../src/shared/paths.ts";
 import type { Delivery, PolicyCheckResponse, RegisterResponse, SendResponse, WhoResponse } from "../src/shared/protocol.ts";
-import { card, fixtureRoot, HUB_MAIN, spawnHub } from "./helpers.ts";
+import { card, fixtureRoot, HUB_MAIN, PLAN, spawnHub } from "./helpers.ts";
 
 let root: string;
 let client: HubClient;
@@ -23,7 +23,7 @@ async function status(promise: Promise<unknown>): Promise<{ status: number; mess
 }
 
 beforeAll(async () => {
-  root = fixtureRoot([card("T-0001", "open"), card("R-0001", "handed-off", { by: "implementer" }), card("QA-0001", "open", { by: "qa" })]);
+  root = fixtureRoot([card("T-0001", "open", { checklist: PLAN }), card("R-0001", "handed-off", { by: "implementer" }), card("QA-0001", "open", { by: "qa" })]);
   ({ proc, client } = await spawnHub(root));
 });
 

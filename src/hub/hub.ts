@@ -37,22 +37,25 @@ import type {
   SessionProblem,
   WhoResponse,
 } from "../shared/protocol.ts";
-import { launchModelArgs, roleModelKey } from "../shared/protocol.ts";
+import { launchModelArgs, launchSessionArgs, modelRoleOf, roleModelKey } from "../shared/protocol.ts";
 import { createFsTracker } from "../tracker/fs.ts";
 import { type Tracker, TrackerError } from "../tracker/types.ts";
 import { buildActivity, type ActivityItem } from "../shared/activity.ts";
 import { describeCondition, matches } from "../workflow/conditions.ts";
 import {
+  type ChecklistChange,
   type CreateInput,
   nextOwner,
-  blockers,
   checkDependsOn,
   parseRecipient,
+  planChecklist,
   planComment,
   planCreate,
   planMove,
   planUpdate,
   resolvePrefix,
+  toDecide,
+  waitsFor,
 } from "../workflow/engine.ts";
 import { type Actor, type Card, WorkflowError } from "../workflow/types.ts";
 import { PendingAsk, unavailable } from "./asks.ts";
@@ -66,23 +69,30 @@ import { Paused } from "./paused.ts";
 import { listPrompts, savePrompt } from "./prompts.ts";
 import { deleteRun, listReportFiles, readReportFile, type ReportFile, readRuns, type RunCard } from "./reports.ts";
 import { Roster } from "./roster.ts";
-import { Router, stateKey } from "./router.ts";
-import { pidAlive, Sessions } from "./sessions.ts";
+import { cardLine, Router, stateKey } from "./router.ts";
+import { type SeedRunner, Seeds } from "./seeds.ts";
+import { pidAlive, type Session, Sessions } from "./sessions.ts";
 
 export const OWNER_ACTOR: Actor = { role: OWNER, instance: 0 };
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
 /** How long a launched session may take to register before its slot counts as free again. */
 const STARTING_MS = 120_000;
+/** A session idle this long on a card it was handed gets the next one; the card is free for other instances. */
+const HANDED_IDLE_MS = 30 * 60_000;
+/** After a hub start: how long live sessions get to reconnect before a card opens another one. */
+const RECONNECT_MS = 15_000;
+
+const stateKeyOf = (c: Card) => `${c.id} ${stateKey(c)}`;
 /** What a played session gets: the first line of its next turn. */
-const CONTINUE = "[team] The owner resumed you. Continue where you stopped; check your queue if nothing was in progress.";
+const CONTINUE = "[team] The owner resumed you. Continue where you stopped; if nothing was in progress, end the turn.";
 
 /** A start in flight: from the request until its session registers, or STARTING_MS after tmux opened omp. */
 interface StartMark {
   since: number;
   /** When tmux opened omp; unset while the worktree is being prepared. */
   launchedAt?: number;
-  step: "preparing worktree" | "setting up worktree" | "opening omp";
+  step: "warming up" | "preparing worktree" | "setting up worktree" | "opening omp";
   /** The lock the worktree setup is queued for. */
   waitingFor?: string;
 }
@@ -96,7 +106,9 @@ export interface BoardCard extends Card {
   drops: Record<string, string | null>;
   /** The last comment pings the owner. */
   ownerPing: boolean;
-  /** Unfinished `dependsOn` cards: `next` acts only once they clear. */
+  /** The checklist waits for the owner: nothing is ticked to build, or new items need his decision. */
+  ownerWaits: boolean;
+  /** Unfinished `dependsOn` cards, and `owner` while he has nothing ticked: `next` acts only once they clear. */
   blockedBy: string[];
 }
 
@@ -110,6 +122,8 @@ export interface BoardData {
   /** `active`: some status of the column has a nextOwner rule (cards there wait on someone). */
   columns: { id: string; label: string; active: boolean }[];
   statuses: string[];
+  /** The team keeps card checklists. */
+  checklists: boolean;
   roles: { name: string; tag: string; emoji: string; maxInstances: number; model: string | null; effort: string | null; whenStopped: "start" | "queue" }[];
   /** Card id prefix → owning role. */
   prefixes: Record<string, string>;
@@ -195,6 +209,10 @@ export interface HubOptions {
   version?: string;
   /** The project's team.jsonc. Default `configPath(root)`. */
   configFile?: string;
+  /** How long after its start the hub opens no session for a waiting card. Default 15 s. */
+  reconnectMs?: number;
+  /** Builds a role's seed session. Default: a print-mode omp run. */
+  runSeed?: SeedRunner;
 }
 
 export interface MoveInput {
@@ -244,6 +262,14 @@ export class Hub {
   private readonly wakeFailed = new Map<string, number>();
   /** `role#instance` → pid of an omp that unregistered but has not exited: it still holds the session's lease. */
   private readonly exiting = new Map<string, number>();
+  /** Seeded role → state keys of the cards that waited when its session was stopped or quit: they open none, newer ones do. */
+  private readonly stoppedWith = new Map<string, Set<string>>();
+  private readonly startsFrom: number;
+  private readonly seeds: Seeds;
+  /** The cards as the last route saw them. */
+  private cards?: Card[];
+  /** `role#instance` → the card handOut last gave it and the state it was in, while that card still waits on the role. */
+  private readonly handed = new Map<string, { id: string; state: string }>();
 
   constructor(
     readonly root: string,
@@ -254,8 +280,11 @@ export class Hub {
     this.isAlive = options.isAlive ?? pidAlive;
     this.kill = options.kill ?? ((pid) => process.kill(pid, "SIGTERM"));
     this.stopGraceMs = options.stopGraceMs ?? 10_000;
+    this.startsFrom = Date.now() + (options.reconnectMs ?? RECONNECT_MS);
     this.reloadConfig(true);
-    const files = hubFiles(stateDir(root, this.config?.stateDir));
+    const state = stateDir(root, this.config?.stateDir);
+    const files = hubFiles(state);
+    this.seeds = new Seeds(root, state, options.runSeed);
     const persist = options.persist ?? true;
     this.sessions = new Sessions(() => this.requireConfig(), options.isAlive);
     this.paused = new Paused(persist ? files.paused : undefined);
@@ -281,7 +310,7 @@ export class Hub {
         return this.roster
           .history()
           .filter((s) => config.roles.has(s.role))
-          .map((s) => ({ label: labelOf(config, s.role, s.instance), sessionId: s.sessionId, cwd: s.cwd ?? root }));
+          .map((s) => ({ label: labelOf(config, s.role, s.instance), sessionId: s.sessionId, cwd: s.cwd ?? root, from: s.cards && Date.parse(s.at) }));
       },
       options.locateSession ?? locateSession,
     );
@@ -424,7 +453,10 @@ export class Hub {
       if (!config) return;
       try {
         const scan = await this.tracker.scan();
-        if (scan === this.lastScan && !this.dirty) return;
+        if (scan === this.lastScan && !this.dirty) {
+          this.handOut(config);
+          return;
+        }
         const cards = await this.tracker.list();
         this.router.tick(config, cards, this.sessions, this.inbox, (card, previous) => {
           if (this.lastWrite.get(card.id) === stateKey(card)) return;
@@ -441,6 +473,8 @@ export class Hub {
         this.lastScan = scan;
         this.dirty = false;
         this.trackerError = undefined;
+        this.cards = cards;
+        this.handOut(config);
         this.changed();
       } catch (error) {
         if (!(error instanceof TrackerError)) throw error;
@@ -449,6 +483,126 @@ export class Hub {
         if (fresh) this.changed();
       }
     });
+  }
+
+  // ---- one context per card (roles with a seed)
+
+  /** Cards the slot is building. */
+  private held(role: string, instance: number): Card[] {
+    const doing = this.config?.raw.checklist?.doing;
+    return (this.cards ?? []).filter((c) => c.status === doing && c.by === role && c.actors?.[role] === instance);
+  }
+
+  /** The slot's context has worked its cards: the next launch forks the seed. */
+  private contextDone(role: string, instance: number): boolean {
+    if (!this.config?.roles.get(role)?.seed || !this.cards) return false;
+    const entry = this.roster.get(role, instance);
+    return !!entry && entry.cards?.length !== 0 && !this.handed.has(`${role}#${instance}`) && !this.held(role, instance).length;
+  }
+
+  /** The cards waiting for a seeded role, next one first. */
+  private waitingFor(config: CompiledConfig, role: string): Card[] {
+    const cards = this.cards ?? [];
+    const byId = new Map(cards.map((c) => [c.id, c]));
+    const severity = (c: Card) => Number(/\d/.exec(c.severity ?? "")?.[0] ?? 2);
+    const rank = (c: Card) => config.raw.checklist?.waits.indexOf(c.status) ?? 0;
+    return cards
+      .filter((c) => {
+        const next = nextOwner(config, c);
+        return next?.role === role && next.delivery === "wake" && !waitsFor(config, c, byId).length;
+      })
+      .sort((a, b) => rank(a) - rank(b) || severity(a) - severity(b) || String(a.at).localeCompare(String(b.at)));
+  }
+
+  /** A stopped or quit session stays closed until a card comes that did not wait yet. */
+  private keepStopped(role: string): void {
+    if (this.config?.roles.get(role)?.seed) this.stoppedWith.set(role, new Set(this.waitingFor(this.config, role).map(stateKeyOf)));
+  }
+
+  /**
+   * Gives every free slot of a seeded role its next card. A context that already worked another card is restarted
+   * first: the new session registers unused and gets the card then.
+   */
+  private handOut(config: CompiledConfig): void {
+    if (!this.cards) return;
+    for (const def of config.roles.values()) {
+      if (!def.seed) continue;
+      const role = def.name;
+      const slots = Array.from({ length: def.maxInstances }, (_, i) => ({ instance: i + 1, key: `${role}#${i + 1}`, live: this.sessions.instance(role, i + 1) }));
+      const waiting = this.waitingFor(config, role);
+      const states = new Map(waiting.map((c) => [c.id, stateKey(c)]));
+      for (const { key } of slots) {
+        const last = this.handed.get(key);
+        if (last && states.get(last.id) !== last.state) this.handed.delete(key);
+      }
+      /** The live session that worked the card in the context it still has, or was handed it. */
+      const keeper = (c: Card) =>
+        slots.find(
+          ({ instance, key, live }) =>
+            live &&
+            !this.paused.has(live) &&
+            (this.handed.get(key)?.id === c.id ? !this.gaveUp(live) : this.roster.get(role, instance)?.cards?.includes(c.id) && this.handed.get(key) === undefined),
+        );
+      for (const { instance, key, live } of slots) {
+        if (!live || live.busy || live.ask || live.stopAt !== undefined || this.paused.has(live) || this.held(role, instance).length) continue;
+        const last = this.handed.get(key);
+        if (last && !this.gaveUp(live)) continue;
+        const worked = this.roster.get(role, instance)?.cards;
+        const free = waiting.filter((c) => {
+          if (c.id === last?.id) return false;
+          const by = keeper(c);
+          return !by || by.instance === instance;
+        });
+        const card = free.find((c) => worked?.includes(c.id)) ?? free[0];
+        if (!card) continue;
+        if (worked && (!worked.length || worked.includes(card.id))) {
+          this.handed.set(key, { id: card.id, state: stateKey(card) });
+          this.roster.addCard(role, instance, card.id);
+          const content = `[cards] Your card:\n${cardLine(card)}\nRead it with team_card_get and act on it per your prompt; its checklist items marked [to implement] are approved, nothing else is in scope.`;
+          this.inbox.enqueue({ to: { role, instance }, kind: "wake", content, card: card.id, from: "cards" });
+          live.idleSince = Date.now();
+        } else if (!this.inbox.forSession(live).length && !this.startBlocked(key)) {
+          this.restartSession(role, instance).catch((error: unknown) => this.startFailed(role, instance, error, `${card.id} waits`));
+        }
+      }
+      const present = slots.some(({ instance, key, live }) => {
+        const exiting = this.exiting.get(key);
+        return (live && !this.paused.has(live)) || this.isStarting(role, instance) || (exiting !== undefined && this.isAlive(exiting));
+      });
+      if (def.whenStopped !== "start" || present || !waiting.length || Date.now() < this.startsFrom) continue;
+      const stoppedWith = this.stoppedWith.get(role);
+      if (stoppedWith && waiting.every((c) => stoppedWith.has(stateKeyOf(c)))) continue;
+      const open = slots.filter(({ instance, key, live }) => !live && !this.paused.has({ role, instance }) && !this.startBlocked(key));
+      const slot = open.find(({ instance }) => !this.held(role, instance).length) ?? open[0];
+      if (!slot) continue;
+      this.startSlot(role, slot.instance, `${waiting[0]!.id} waits`);
+      if (this.held(role, slot.instance).length) this.continueTurn(role, slot.instance);
+    }
+  }
+
+  /** An idle session that let its handed card wait for HANDED_IDLE_MS. */
+  private gaveUp(session: Session): boolean {
+    return session.idleSince !== undefined && Date.now() - session.idleSince >= HANDED_IDLE_MS;
+  }
+
+  /** The model a role's seed belongs to; an omp model role counts as the model it is assigned to. */
+  private async seedModelKey(role: string): Promise<string> {
+    const model = this.roleModel(role);
+    const ompRole = modelRoleOf(model.model);
+    const assigned = ompRole === undefined ? undefined : (await this.modelRoles(false)).find((r) => r.role === ompRole)?.assigned;
+    return `${roleModelKey(model)}${assigned ? `=${assigned}` : ""}`;
+  }
+
+  /** The seed session a new context of the role forks; undefined without a seed, or when it could not be built. */
+  async seed(role: string): Promise<string | undefined> {
+    const def = this.requireConfig().roles.get(role);
+    if (!def?.seed) return undefined;
+    try {
+      return await this.seeds.get(def, await this.seedModelKey(role));
+    } catch (error) {
+      this.notify("wake", `could not build the seed for ${role}`, `${(error as Error).message}; its next session starts without the project overview`);
+      return undefined;
+    }
   }
 
   /** Live sessions, busy ones and open board asks (the machine hub's project list). */
@@ -474,8 +628,13 @@ export class Hub {
     const config = this.requireConfig();
     const session = this.sessions.register(req);
     for (const marks of [this.starting, this.wakeFailed, this.exiting]) marks.delete(`${session.role}#${session.instance}`);
-    this.roster.set(session.role, session.instance, req.sessionId, req.cwd);
+    this.stoppedWith.delete(session.role);
+    const slotKey = `${session.role}#${session.instance}`;
+    const isNew = this.roster.get(session.role, session.instance)?.sessionId !== req.sessionId;
+    this.roster.set(session.role, session.instance, req.sessionId, req.cwd, config.roles.get(session.role)?.seed !== undefined);
     this.inbox.rebalance();
+    // A new context knows nothing of a card whose wake-up the previous one took.
+    if (isNew && !this.inbox.forSession(session).some((i) => i.card !== undefined && i.card === this.handed.get(slotKey)?.id)) this.handed.delete(slotKey);
     this.changed();
     return {
       key: session.key,
@@ -553,7 +712,9 @@ export class Hub {
     const cwd = this.launchCwd(role, instance);
     const entry = this.roster.get(role, instance);
     // omp stores sessions per cwd: a session bound elsewhere (e.g. before the role got a worktree) is not resumed.
-    if (opts.fresh || !entry || (entry.cwd ?? this.root) !== cwd) return { role, instance, label, sessionId: randomUUID(), resumed: false, cwd };
+    if (opts.fresh || !entry || (entry.cwd ?? this.root) !== cwd || this.contextDone(role, instance)) {
+      return { role, instance, label, sessionId: randomUUID(), resumed: false, cwd };
+    }
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     this.refuseOpenSession(omp, label, entry.sessionId);
@@ -626,6 +787,7 @@ export class Hub {
     const session = this.sessions.drop(key);
     if (session) {
       if (session.pid !== process.pid && this.isAlive(session.pid)) this.exiting.set(`${session.role}#${session.instance}`, session.pid);
+      this.keepStopped(session.role);
       this.inbox.rebalance();
       this.changed();
     }
@@ -637,6 +799,7 @@ export class Hub {
     if (session.busy === busy) return;
     session.busy = busy;
     session.busySince = busy ? (since !== undefined && !Number.isNaN(since) ? since : Date.now()) : undefined;
+    session.idleSince = busy ? undefined : Date.now();
     if (busy) session.stuckNotified = false;
     else this.scheduler.idle(session.role, session.instance);
     this.changed();
@@ -809,8 +972,66 @@ export class Hub {
         throw new HttpError(409, `team: ${card.id} changed since you read it (now ${card.status} by ${card.by} at ${card.at}); re-read and retry`);
       }
       const next = planMove(config, actor, card, input.to, input.note, input.assignee);
+      const seeded = config.roles.get(actor.role)?.seed !== undefined;
+      if (seeded && next.status === config.raw.checklist?.doing) this.checkCardLimit(config, actor, card.id);
       await this.tracker.write(next, card.status);
       this.record(config, actor, next, { op: "move", from: card.status, to: next.status, note: next.note });
+      if (seeded) this.roster.addCard(actor.role, actor.instance, card.id);
+      return next;
+    });
+  }
+
+  /** Refuses a card beyond what one context of a seeded role may work. */
+  private checkCardLimit(config: CompiledConfig, actor: Actor, id: string): void {
+    const { role, instance } = actor;
+    const limit = config.roles.get(role)!.cards;
+    const held = this.held(role, instance).map((c) => c.id);
+    if (held.length >= limit) throw new WorkflowError(`team: ${labelOf(config, role, instance)} already holds ${held.join(", ")}; finish one first`);
+    const worked = this.roster.get(role, instance)?.cards ?? [];
+    if (worked.length >= limit && !worked.includes(id)) throw new WorkflowError("team: end the turn; the hub gives you this card in a new context");
+    for (const [key, card] of this.handed) {
+      const other = Number(key.slice(role.length + 1));
+      if (card.id !== id || !key.startsWith(`${role}#`) || other === instance) continue;
+      const live = this.sessions.instance(role, other);
+      if (live && !this.gaveUp(live)) throw new WorkflowError(`team: ${id} was handed to ${labelOf(config, role, other)}`);
+    }
+  }
+
+  /** Changes a card's checklist; the instance building the card hears of the owner's ticks. */
+  checklistCard(actor: Actor, id: string, change: ChecklistChange): Promise<Card> {
+    return this.write(async (config) => {
+      const card = await this.load(id);
+      const next = planChecklist(config, actor, card, change);
+      await this.tracker.write(next);
+      const { add = [], done = [], undone = [], todo = [], untodo = [], remove = [], edit = [] } = change;
+      const ids = (verb: string, list: number[]) => (list.length ? [`${verb} ${list.join(", ")}`] : []);
+      const parts = [
+        ...add.map((text) => `added "${text.trim()}"`),
+        ...ids("done", done),
+        ...ids("not done", undone),
+        ...ids("ticked", todo),
+        ...ids("unticked", untodo),
+        ...ids("edited", edit.map((e) => e.id)),
+        ...ids("removed", remove),
+      ];
+      this.record(config, actor, next, { op: "checklist", note: cut(parts.join("; "), 200) });
+      const instance = card.actors?.[card.by];
+      if (actor.role === OWNER && card.status === config.raw.checklist?.doing && instance !== undefined && config.roles.has(card.by)) {
+        const before = new Map(card.checklist?.map((i) => [i.id, i]));
+        const lines = [
+          ...(next.checklist ?? []).flatMap((i) => {
+            const was = before.get(i.id);
+            if (i.todo && !was?.todo) return [`the owner ticked item ${i.id} "${i.text}" to implement.`];
+            if (i.todo && was?.text !== i.text) return [`the owner changed item ${i.id} to "${i.text}".`];
+            return was?.todo && !i.todo ? [`the owner unticked item ${i.id} "${i.text}": don't build it.`] : [];
+          }),
+          ...remove.flatMap((gone) => (before.get(gone)?.todo ? [`the owner removed item ${gone} "${before.get(gone)!.text}": don't build it.`] : [])),
+        ];
+        if (lines.length) {
+          const content = lines.map((line) => `[cards] ${card.id}: ${line}`).join("\n");
+          this.inbox.enqueue({ to: { role: card.by, instance }, kind: "ping", content, card: card.id, from: "cards" });
+        }
+      }
       return next;
     });
   }
@@ -875,7 +1096,7 @@ export class Hub {
     const all = await this.tracker.list();
     const byId = new Map(all.map((c) => [c.id, c]));
     const cards = all.filter((c) => {
-      if (nextOwner(config, c)?.role !== session.role || blockers(config, c, byId).length) return false;
+      if (nextOwner(config, c)?.role !== session.role || waitsFor(config, c, byId).length) return false;
       const n = c.actors?.[session.role];
       return n === undefined || n === session.instance || !this.sessions.instance(session.role, n);
     });
@@ -966,13 +1187,17 @@ export class Hub {
         drops[col.id] = rule?.status ?? null;
       }
       const last = Array.isArray(card.comments) ? card.comments.at(-1) : undefined;
+      const next = nextOwner(config, card)?.role ?? null;
+      const blockedBy = waitsFor(config, card, byId);
+      const open = next !== null || card.status === config.raw.checklist?.doing || config.raw.checklist?.waits.includes(card.status);
       return {
         ...card,
-        next: nextOwner(config, card)?.role ?? null,
+        next,
         column: column?.id ?? null,
         drops,
         ownerPing: !!last && last.by !== OWNER && Array.isArray(last.to) && last.to.includes(OWNER),
-        blockedBy: blockers(config, card, byId),
+        ownerWaits: blockedBy.includes(OWNER) || (!!open && toDecide(card).length > 0),
+        blockedBy,
       };
     });
     const routed = new Set(config.raw.nextOwner.flatMap((rule) => (Array.isArray(rule.status) ? rule.status : [rule.status])));
@@ -986,6 +1211,7 @@ export class Hub {
       configError: this.configError,
       columns: config.columns.map((c) => ({ id: c.id, label: c.label, active: c.statuses.some((e) => routed.has(e.status)) })),
       statuses: config.statuses,
+      checklists: config.raw.checklist !== undefined,
       roles: [...config.roles.values()].map((r) => ({
         name: r.name,
         tag: r.tag,
@@ -1155,6 +1381,12 @@ export class Hub {
     const tmux = tmuxPath()!;
     const omp = ompPath()!;
     const slot = worktreeSlot(config, this.root, role, plan.instance);
+    if (!plan.resumed && config.roles.get(role)?.seed) {
+      mark.step = "warming up";
+      this.changed();
+      plan.fork = await this.seed(role);
+      mark.step = "preparing worktree";
+    }
     if (slot) {
       try {
         await prepareWorktree(config, this.root, slot, {
@@ -1171,11 +1403,11 @@ export class Hub {
       } catch (error) {
         throw new HttpError(500, (error as Error).message);
       }
-      // The slot may have been taken from a terminal while the worktree was prepared.
-      const live = this.sessions.instance(role, plan.instance);
-      if (live) throw new HttpError(409, `team: ${plan.label} is already running (pid ${live.pid})`);
       if (plan.resumed) this.refuseOpenSession(omp, plan.label, plan.sessionId);
     }
+    // The slot may have been taken from a terminal while the seed or the worktree was prepared.
+    const live = this.sessions.instance(role, plan.instance);
+    if (live) throw new HttpError(409, `team: ${plan.label} is already running (pid ${live.pid})`);
     mark.waitingFor = undefined;
     mark.step = "opening omp";
     const s = config.tmuxSession;
@@ -1183,7 +1415,7 @@ export class Hub {
     const where = exists ? ["new-window", "-d", "-t", `${s}:`] : ["new-session", "-d", "-s", s];
     const window = plan.instance === 1 ? role : `${role}-${plan.instance}`;
     const env = ["-e", `OMP_TEAM_ROLE=${role}`, "-e", `OMP_TEAM_INSTANCE=${plan.instance}`];
-    const args = [omp, "--session-id", plan.sessionId, ...launchModelArgs(this.roleModel(role).model)];
+    const args = [omp, ...launchSessionArgs(plan), ...launchModelArgs(this.roleModel(role).model)];
     const out = Bun.spawnSync([tmux, ...where, "-n", window, "-c", plan.cwd, ...env, ...args], { stderr: "pipe", stdout: "ignore" });
     if (out.exitCode !== 0) throw new HttpError(500, `team: tmux failed: ${out.stderr.toString().trim()}`);
     mark.launchedAt = Date.now();
@@ -1255,15 +1487,23 @@ export class Hub {
       for (let n = 1; n <= limit; n++) if (this.isStarting(role, n)) return;
       instance = this.freeSlot(role);
     } else if (this.sessions.instance(role, instance) || this.isStarting(role, instance) || this.paused.has({ role, instance })) return;
-    if (instance === undefined) return;
-    const key = `${role}#${instance}`;
+    if (instance === undefined || this.startBlocked(`${role}#${instance}`)) return;
+    this.startSlot(role, instance, `its ${item.kind} from ${item.from ?? "the hub"} stays in the inbox`);
+  }
+
+  /** No start on the hub's own account: one just failed, or the slot's stopped omp has not exited and holds the session's lease. */
+  private startBlocked(key: string): boolean {
     const failedAt = this.wakeFailed.get(key);
-    if (failedAt !== undefined && Date.now() - failedAt < STARTING_MS) return;
-    // A stopped omp still holds the session's lease until it exits; the tick that sees it gone retries.
+    if (failedAt !== undefined && Date.now() - failedAt < STARTING_MS) return true;
     const exiting = this.exiting.get(key);
-    if (exiting !== undefined && this.isAlive(exiting)) return;
+    if (exiting !== undefined && this.isAlive(exiting)) return true;
     this.exiting.delete(key);
-    const label = labelOf(this.config, role, instance);
+    return false;
+  }
+
+  /** Starts a slot without the owner asking; `waits` = what stays undone when it fails, for his notice. */
+  private startSlot(role: string, instance: number, waits: string): void {
+    const key = `${role}#${instance}`;
     const started = this.startSession(role, { instance });
     // startSession marks the slot before its first await; this keeps the mark for a replaced (stubbed) start too.
     if (!this.starting.has(key)) this.starting.set(key, { since: Date.now(), launchedAt: Date.now(), step: "opening omp" });
@@ -1271,10 +1511,14 @@ export class Hub {
       () => this.changed(),
       (error: unknown) => {
         this.starting.delete(key);
-        this.wakeFailed.set(key, Date.now());
-        this.notify("wake", `could not start ${label}`, `${(error as Error).message}; its ${item.kind} from ${item.from ?? "the hub"} stays in the inbox`);
+        this.startFailed(role, instance, error, waits);
       },
     );
+  }
+
+  private startFailed(role: string, instance: number, error: unknown, waits: string): void {
+    this.wakeFailed.set(`${role}#${instance}`, Date.now());
+    this.notify("wake", `could not start ${labelOf(this.requireConfig(), role, instance)}`, `${(error as Error).message}; ${waits}`);
   }
 
   /**
@@ -1296,6 +1540,7 @@ export class Hub {
     if (live.stopAt !== undefined) return { detail: `${label} is already stopping` };
     live.stopAt = Date.now();
     live.control = "stop";
+    this.keepStopped(role);
     this.sessions.wake(live);
     setTimeout(() => {
       if (!this.sessions.all().includes(live) || live.pid === process.pid || !this.isAlive(live.pid)) return;
@@ -1330,18 +1575,25 @@ export class Hub {
     if (live?.ask) throw new HttpError(409, `team: ${label} waits for your answer to its question`);
     if (live?.stopAt !== undefined) throw new HttpError(409, `team: ${label} is shutting down`);
     this.paused.set(role, instance, false);
+    // Between cards: the hub hands the slot its next one, there is nothing to continue.
+    const between = !live?.busy && !!this.requireConfig().roles.get(role)?.seed && !this.handed.has(`${role}#${instance}`) && !this.held(role, instance).length;
+    if (between && live) {
+      this.inbox.rebalance();
+      this.changed();
+      return { detail: `${label} takes its next card` };
+    }
     if (live) {
       if (live.busy) live.control = "interrupt";
       this.continueTurn(role, instance);
       return { detail: `${label} continues` };
     }
     if (this.isStarting(role, instance)) {
-      this.continueTurn(role, instance);
+      if (!between) this.continueTurn(role, instance);
       return { detail: `${label} continues once it is up` };
     }
     const started = this.startSession(role, { instance });
     // Only with a start under way: a refused one (no tmux) leaves no message behind.
-    if (this.isStarting(role, instance)) this.continueTurn(role, instance);
+    if (!between && this.isStarting(role, instance)) this.continueTurn(role, instance);
     return started;
   }
 
@@ -1431,6 +1683,7 @@ export class Hub {
       await Bun.sleep(100);
     }
     if (live && this.sessions.all().includes(live)) this.unregister(live.key);
+    this.stoppedWith.delete(role);
     // Its pending inbox may have started it already (whenStopped: "start").
     if (this.isStarting(role, instance)) return { detail: `restarted ${label} for its pending inbox` };
     const started = await this.startSession(role, { instance });

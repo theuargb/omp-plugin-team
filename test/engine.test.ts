@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { planComment, planCreate, planMove, planUpdate, resolvePrefix } from "../src/workflow/engine.ts";
 import type { Card } from "../src/workflow/types.ts";
-import { starterConfig } from "./helpers.ts";
+import { PLAN, starterConfig } from "./helpers.ts";
 
 const config = starterConfig();
 const card = (id: string, status: string, extra: Partial<Card> = {}): Card => ({ id, title: "t", status, by: "director", at: "2026-12-01T10:00:00Z", ...extra });
@@ -9,7 +9,7 @@ const implementer = { role: "implementer", instance: 2 };
 
 describe("engine", () => {
   test("implementer takes an open card: stamps by, at, actors", () => {
-    const next = planMove(config, implementer, card("T-0001", "open"), "in-progress", "taking it");
+    const next = planMove(config, implementer, card("T-0001", "open", { checklist: PLAN }), "in-progress", "taking it");
     expect(next.status).toBe("in-progress");
     expect(next.by).toBe("implementer");
     expect(next.at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
@@ -25,7 +25,7 @@ describe("engine", () => {
   });
 
   test("implementer takes only unassigned cards or its own", () => {
-    expect(planMove(config, implementer, card("T-0001", "open", { assignee: "implementer" }), "in-progress", "mine").status).toBe("in-progress");
+    expect(planMove(config, implementer, card("T-0001", "open", { assignee: "implementer", checklist: PLAN }), "in-progress", "mine").status).toBe("in-progress");
     expect(() => planMove(config, implementer, card("T-0006", "open", { assignee: "deploy" }), "in-progress", "e2e")).toThrow(
       /implementer may not move T-0006 from open to in-progress/,
     );

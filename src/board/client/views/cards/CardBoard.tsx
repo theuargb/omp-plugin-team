@@ -8,7 +8,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { fail } from "@/notify.ts";
 import { Time } from "@/shell/Time.tsx";
-import { byPriority, commentsOf } from "./helpers.ts";
+import { CardChips } from "./Checklist.tsx";
+import { blockedText, byPriority, commentsOf } from "./helpers.ts";
 import { RoleAvatar, roleEmoji, SevIcon, type StatusShape, StatusIcon, useStatusShapes } from "./icons.tsx";
 import { useMoveCard } from "./useMoveCard.ts";
 
@@ -163,10 +164,10 @@ function CardTile({
             {c.status}
           </span>
         )}
-        {c.ownerPing && <span className="rounded bg-warn/15 px-1.5 leading-5 text-warn">waits on you</span>}
+        <CardChips card={c} />
         {c.next && (
-          <span className="rounded bg-muted px-1.5 leading-5" title={c.blockedBy.length ? `${c.next} starts once ${c.blockedBy.join(", ")} clear` : undefined}>
-            {c.blockedBy.length ? `after ${c.blockedBy.join(", ")} →` : "→"} {roleEmoji(data, c.next)} {c.next}
+          <span className="rounded bg-muted px-1.5 leading-5" title={c.blockedBy.length ? `${c.next} starts after ${blockedText(c)}` : undefined}>
+            {c.blockedBy.length ? `after ${blockedText(c)} →` : "→"} {roleEmoji(data, c.next)} {c.next}
           </span>
         )}
         {c.flow && <span className="rounded bg-muted px-1.5 leading-5">{String(c.flow)}</span>}

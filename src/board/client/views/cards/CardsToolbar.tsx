@@ -21,12 +21,12 @@ import {
 import { cn } from "@/lib/utils";
 import type { CardsSearch } from "@/search.ts";
 import { FilterChip, PageBar, PageSummary, SearchBox } from "@/shell/PageBar.tsx";
-import { type Filters, NO_FILTERS } from "./helpers.ts";
+import { type Filters, NO_FILTERS, waitsOnOwner } from "./helpers.ts";
 import { roleEmoji, StatusIcon, useStatusShapes } from "./icons.tsx";
 
 type Facet = "status" | "next" | "assignee" | "prefix";
 
-export const PROPERTIES = ["severity", "id", "status", "next", "assignee", "comments", "updated", "flow", "by"] as const;
+export const PROPERTIES = ["severity", "id", "status", "next", "assignee", "checklist", "comments", "updated", "flow", "by"] as const;
 export type Property = (typeof PROPERTIES)[number];
 
 function facetOptions(data: BoardData, facet: Facet): { value: string; label: string; icon?: React.ReactNode }[] {
@@ -72,7 +72,7 @@ export function CardsToolbar({
   const shapes = useStatusShapes(data);
   const facets: Facet[] = ["status", "next", "assignee", "prefix"];
   const active = facets.filter((f) => search[f]);
-  const waiting = data.cards.filter((c) => c.ownerPing).length;
+  const waiting = data.cards.filter(waitsOnOwner).length;
   const filtered = active.length > 0 || !!search.q || !!search.waits;
 
   return (

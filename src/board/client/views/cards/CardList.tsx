@@ -1,14 +1,15 @@
 // Board client: the card list — Linear-style rows grouped by status / next / assignee, collapsible groups, properties
 // chosen in the Display menu. A property shows only when the card has a value for it.
 import { ChevronRightIcon, MessageSquareIcon } from "lucide-react";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import type { BoardCard, BoardData } from "@/api.ts";
 import { useListNav } from "@/hotkeys.ts";
 import { cn } from "@/lib/utils";
 import type { CardsSearch } from "@/search.ts";
 import { Time } from "@/shell/Time.tsx";
 import type { Property } from "./CardsToolbar.tsx";
-import { byPriority, commentsOf, useStored } from "./helpers.ts";
+import { CardChips, ChecklistRows } from "./Checklist.tsx";
+import { blockedText, byPriority, commentsOf, useStored } from "./helpers.ts";
 import { RoleAvatar, roleEmoji, SevIcon, type StatusShape, StatusIcon, useStatusShapes } from "./icons.tsx";
 
 const NONE = "";
@@ -90,14 +91,14 @@ function CardRow({
       <span className="min-w-0 flex-1 truncate">
         {c.title ? String(c.title) : <span className="text-muted-foreground">(untitled)</span>}
       </span>
-      {c.ownerPing && <span className="shrink-0 rounded bg-warn/15 px-1.5 text-[11px] leading-5 text-warn">waits on you</span>}
+      <CardChips card={c} />
       {show("flow") && c.flow && <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground">{String(c.flow)}</span>}
       {show("next") && c.next && (
         <span
           className="flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground"
-          title={c.blockedBy.length ? `next: ${c.next}, once ${c.blockedBy.join(", ")} clear` : `next: ${c.next}`}
+          title={c.blockedBy.length ? `next: ${c.next}, after ${blockedText(c)}` : `next: ${c.next}`}
         >
-          <span className="text-muted-foreground/70">{c.blockedBy.length ? `after ${c.blockedBy.join(", ")} →` : "→"}</span>
+          <span className="text-muted-foreground/70">{c.blockedBy.length ? `after ${blockedText(c)} →` : "→"}</span>
           {roleEmoji(data, c.next)} {c.next}
         </span>
       )}
@@ -152,16 +153,18 @@ export function CardList({
   const toggle = (key: string) => setCollapsed(collapsed.includes(key) ? collapsed.filter((k) => k !== key) : [...collapsed, key]);
 
   const row = (c: BoardCard) => (
-    <CardRow
-      key={c.id}
-      data={data}
-      card={c}
-      show={show}
-      shape={shapes.get(c.status)}
-      selected={c.id === selected}
-      highlighted={c.id === hi && c.id !== selected}
-      onOpen={() => onOpen(c.id)}
-    />
+    <Fragment key={c.id}>
+      <CardRow
+        data={data}
+        card={c}
+        show={show}
+        shape={shapes.get(c.status)}
+        selected={c.id === selected}
+        highlighted={c.id === hi && c.id !== selected}
+        onOpen={() => onOpen(c.id)}
+      />
+      {show("checklist") && <ChecklistRows card={c} onOpen={() => onOpen(c.id)} />}
+    </Fragment>
   );
 
   return (

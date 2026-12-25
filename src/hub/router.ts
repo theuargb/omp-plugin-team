@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { OWNER } from "../config/load.ts";
 import type { CompiledConfig } from "../config/schema.ts";
 import type { DeliveryKind } from "../shared/protocol.ts";
-import { blockers, nextOwner, parseRecipient } from "../workflow/engine.ts";
+import { nextOwner, parseRecipient, waitsFor } from "../workflow/engine.ts";
 import type { Card, Comment } from "../workflow/types.ts";
 import type { Inbox } from "./inbox.ts";
 import type { Sessions } from "./sessions.ts";
@@ -12,7 +12,7 @@ import type { Sessions } from "./sessions.ts";
 interface Snapshot {
   states: Record<string, string>;
   comments: Record<string, number>;
-  /** Card id → its unfinished dependencies (`dependsOn`); absent in snapshots written before dependencies. */
+  /** Card id → what it waits for (`waitsFor`); absent in snapshots written before dependencies. */
   blocked?: Record<string, string[]>;
 }
 
@@ -26,7 +26,7 @@ function oneLine(text: unknown): string {
 /** What the router watches per card: a change wakes the next owner. */
 export const stateKey = (card: Card) => `${card.status}@${card.at}@${card.assignee ?? ""}`;
 
-const cardLine = (c: Card) => `- ${c.id} ${c.status} ← ${c.by} ${c.at} · ${c.severity ?? "–"} · ${c.title}${c.note ? ` — ${c.note}` : ""}`;
+export const cardLine = (c: Card) => `- ${c.id} ${c.status} ← ${c.by} ${c.at} · ${c.severity ?? "–"} · ${c.title}${c.note ? ` — ${c.note}` : ""}`;
 
 export class Router {
   private snapshot: Snapshot | undefined;
@@ -74,7 +74,7 @@ export class Router {
       next.states[card.id] = state;
       const comments: Comment[] = Array.isArray(card.comments) ? card.comments : [];
       next.comments[card.id] = comments.length;
-      const waiting = blockers(config, card, byId);
+      const waiting = waitsFor(config, card, byId);
       if (waiting.length) next.blocked![card.id] = waiting;
       if (!seen) continue;
 
@@ -93,7 +93,7 @@ export class Router {
         }
       }
 
-      // A card waiting on dependencies wakes nobody; the tick its last dependency clears wakes its next owner.
+      // A card waiting on dependencies or the owner's tick wakes nobody; the tick the last one clears wakes its next owner.
       const changed = seen.states[card.id] !== state;
       if (changed) observe?.(card, seen.states[card.id]);
       if (waiting.length) continue;
@@ -101,7 +101,11 @@ export class Router {
       if (!changed && !cleared) continue;
       const owner = nextOwner(config, card);
       if (!owner || (changed && card.by === owner.role)) continue;
-      const line = cleared ? `${cardLine(card)} (dependency cleared: ${cleared.join(", ")})` : cardLine(card);
+      // The hub hands a seeded role its cards one by one (Hub.handOut).
+      if (owner.delivery === "wake" && config.roles.get(owner.role)?.seed) continue;
+      const dependencies = cleared?.filter((id) => id !== OWNER);
+      const why = [dependencies?.length && `dependency cleared: ${dependencies.join(", ")}`, cleared?.includes(OWNER) && "ticked by the owner"].filter(Boolean);
+      const line = why.length ? `${cardLine(card)} (${why.join("; ")})` : cardLine(card);
       add(owner.role, stickyInstance(card, owner.role), owner.delivery, line, card.id);
     }
 

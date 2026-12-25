@@ -26,6 +26,13 @@ export const launchModelArgs = (model: string | null): string[] => {
   return role ? ["--model", `@${role}`] : [];
 };
 
+/** omp flags that open the plan's session. */
+export const launchSessionArgs = (plan: Pick<LaunchPlan, "sessionId" | "fork">): string[] => [
+  ...(plan.fork ? ["--fork", plan.fork] : []),
+  "--session-id",
+  plan.sessionId,
+];
+
 export interface Delivery {
   id: string;
   kind: DeliveryKind;
@@ -172,6 +179,8 @@ export interface LaunchPlan {
   sessionId: string;
   /** true: the roster's session for this slot; false: a fresh id. */
   resumed: boolean;
+  /** The seed session file a new context of a seeded role forks. */
+  fork?: string;
   /** Where the session runs: the slot's worktree, else the team root. */
   cwd: string;
 }

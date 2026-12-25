@@ -22,7 +22,7 @@ flowchart LR
 - **Roles bound at launch**, not read from the tab title: `omp-team start review` (or `OMP_TEAM_ROLE=review omp`,
   or `/team role review`). The binding survives resume; the title is generated from it (`🕵️ REVIEW: …`).
   Roles may run several instances (`implementer#1..3`).
-- **Card tools enforce the workflow**: `team_card_create / move / comment / update` check the per-role rules from
+- **Card tools enforce the workflow**: `team_card_create / move / comment / checklist / update` check the per-role rules from
   config, stamp `by`/`at`/`note`, and write in the safe order. Direct writes into the card folder are blocked.
 - **Role-addressed messaging**: `team_send { to: "review", verb: "REVIEW", text: "doc-links" }`. Delivered to the
   live session (starts a turn) or kept in the role's inbox until a session starts.
@@ -118,6 +118,8 @@ filters for cards, environments and what needs you), light/dark themes, and URLs
 log. Pages:
 - **Cards**: a list grouped by status, next role or assignee, with the properties you choose under Display; a Filter
   menu (status, next role, assignee, prefix, waiting on you); a detail pane with comments, history and field edits.
+  A card with an undecided or unfinished checklist item shows its checklist under its row, to tick there (Display:
+  `checklist`).
 - **Board**: the same cards as a kanban; drag a card to another column to move it.
 - **Workflow**: the statuses and allowed moves as a graph with the crew on it: each agent on the status of its card,
   per-status "waits on" counts, recent moves animated, a lobby for agents with no card.
@@ -157,8 +159,9 @@ Humans can take a lock by hand: `omp-team lock machine-heavy -- pnpm build`. Whe
 | `team_card_create` | file a card (`<PREFIX>-NNNN` assigned; status checked against the role's `create` rules) |
 | `team_card_move` | change status with a note; checked against `transitions`; optional `expectAt` for optimistic concurrency |
 | `team_card_comment` | append to the thread; `to` pings roles (`role`, `role#N`, `owner`) |
+| `team_card_checklist` | add checklist items, mark ticked ones done; what is to implement is the owner's tick (`checklist` below) |
 | `team_card_update` | edit fields; `assignee` by assigners/filer/owner, other fields by the filer |
-| `team_card_get` / `team_card_list` | read |
+| `team_card_get` / `team_card_list` | read; `get` prints the last 3 comments in full and older ones shortened (`comments: "all"` for everything) |
 | `team_queue` | cards waiting on me + undelivered messages |
 | `team_send` | message a role or instance, optional typed `verb` |
 | `team_who` | live sessions and idle roles |
@@ -173,6 +176,8 @@ from `src/config/schema.ts`; after changing that, run `bun run schema` (a test f
 | `tracker` | `{ "kind": "fs", "dir": "reports/cards" }` — one JSON file per card at `<dir>/<status>/<id>.json`; the folder is the status |
 | `stateDir` | hub state (inbox, acks, router snapshot, roster, schedule state, run logs, log, pid); default `.team` |
 | `roles` | `name → { tag, emoji, prompt?, maxInstances?, description?, worktree?, model?, effort?, whenStopped? }`; `owner` is reserved for the human. `model` and `effort` (`off`…`max`) apply to every session of the role: at launch, and live in running sessions when they change (the board's role pane sets them). `model` is an omp model role (`@slow`, `@default`, a custom role; sessions launch with `--model @slow`), so omp resolves its model, its effort (unless `effort` is set) and its retry fallback chain; a fixed `provider/id` as `omp models` lists it also works, without role fallbacks. `whenStopped` (`"start"` \| `"queue"`, default `"queue"`): `"start"` opens a session when a wake, message or ping arrives with none live to take it |
+| `roles.<r>.seed` | `{ prompt, files }`, root-relative; needs `checklist`. One context per card: the hub hands the role its cards one by one, and a context that has worked its cards is replaced before the next one. A new context forks the role's seed: a small saved session (`<stateDir>/seeds/`) in which the role's model has read `files` and answered `prompt`. It is rebuilt when the model, the prompt or a file changes; when that fails the session starts without it and the owner is told. `roles.<r>.cards` (1–5, default 1): cards one context may work. With `whenStopped: "start"` a waiting card opens a session; one you stopped stays closed until another card comes (pause the slot to keep it closed) |
+| `checklist` | `{ doing, waits, done, proposals, reviewers, frozen }`: each card carries items with two ticks, *to implement* and *done*. Items filed before the card enters `doing` are ticked at once, except those of `proposals` roles; items added later wait for the owner's tick, except those of `reviewers`. Entering `doing` needs a ticked unfinished item, entering a `done` status needs all ticked items done. In a `waits` status (listed in pick-up order) a card with nothing ticked left waits for the owner and wakes nobody. After the start only the owner edits the `frozen` fields |
 | `handbook` | root-relative markdown file every role's contract includes after its own prompt: the team's shared process (conventions, flow) that the config cannot express |
 | `prefixes` | card id prefix → filing role |
 | `statuses` | ordered `{ id, description }` |

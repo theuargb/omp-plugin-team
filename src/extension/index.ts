@@ -23,8 +23,10 @@ import {
   type SessionProblem,
   type WhoResponse,
 } from "../shared/protocol.ts";
+import type { Card, ChecklistItem } from "../workflow/types.ts";
 import { registerAsk } from "./ask.ts";
 import { checkToolCall } from "./guard.ts";
+import { cardText, checklistLine } from "./card-text.ts";
 import { applyTitle, titleOnInput } from "./title.ts";
 
 /** How long an interrupted turn may take to end before the next poll. */
@@ -48,6 +50,7 @@ interface CardLike {
   note?: string;
   assignee?: string;
   comments?: unknown[];
+  checklist?: ChecklistItem[];
 }
 
 interface Bound {
@@ -149,6 +152,7 @@ export default function ompTeam(pi: ExtensionAPI): void {
         flow: z.string().optional().describe('e.g. "product" for owner ideas on the full product flow'),
         fields: z.record(z.unknown()).optional().describe("Extra card fields (JSON object)"),
         note: z.string().optional(),
+        checklist: z.array(z.string()).optional().describe("What to implement: one short line per result the owner can recognise"),
       }),
       run: (client: HubClient, key: string, p: Record<string, unknown>) =>
         client.post<{ card: CardLike; next?: string }>("/cards/create", { key, ...p }).then((r) => cardResult(r, "filed")),
@@ -168,6 +172,23 @@ export default function ompTeam(pi: ExtensionAPI): void {
       }),
       run: (client: HubClient, key: string, p: Record<string, unknown>) =>
         client.post<{ card: CardLike; next?: string }>("/cards/move", { key, ...p }).then((r) => cardResult(r, "moved")),
+    },
+    {
+      name: "team_card_checklist",
+      label: "Team: card checklist",
+      description:
+        "Change a card's checklist: add items, or mark finished ones done (undone takes that back). New items on a started card wait for the owner's decision; go on with those marked [to implement].",
+      approval: "write" as const,
+      parameters: z.object({
+        id: z.string(),
+        add: z.array(z.string()).optional().describe("New items, one line each"),
+        done: z.array(z.number()).optional().describe("Numbers of finished items"),
+        undone: z.array(z.number()).optional().describe("Numbers of items that turned out not to be done"),
+      }),
+      run: (client: HubClient, key: string, p: Record<string, unknown>) =>
+        client
+          .post<{ card: CardLike }>("/cards/checklist", { key, ...p })
+          .then((r) => `${r.card.id} checklist:\n${(r.card.checklist ?? []).map(checklistLine).join("\n")}`),
     },
     {
       name: "team_card_comment",
@@ -197,11 +218,11 @@ export default function ompTeam(pi: ExtensionAPI): void {
     {
       name: "team_card_get",
       label: "Team: read card",
-      description: "Read one card (all fields, comments) by id.",
+      description: "Read one card by id: checklist, fields, the last comments in full and older ones as one line each.",
       approval: "read" as const,
-      parameters: z.object({ id: z.string() }),
+      parameters: z.object({ id: z.string(), comments: z.literal("all").optional().describe("Every comment in full") }),
       run: (client: HubClient, _key: string, p: Record<string, unknown>) =>
-        client.get<{ card: CardLike }>(`/cards/${encodeURIComponent(String(p.id))}`).then((r) => JSON.stringify(r.card, null, 2)),
+        client.get<{ card: Card }>(`/cards/${encodeURIComponent(String(p.id))}`).then((r) => cardText(r.card, p.comments === "all")),
     },
     {
       name: "team_card_list",

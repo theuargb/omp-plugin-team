@@ -91,6 +91,9 @@ export function worktreeRepo(base: string, worktrees: Record<string, unknown> = 
   return { base, root, config: parseConfig(text) };
 }
 
+/** A checklist with one ticked, unfinished item: what a card needs to be taken. */
+export const PLAN = [{ id: 1, text: "do it", todo: true, done: false, by: "director" }];
+
 export const card = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
   id,
   title: `card ${id}`,

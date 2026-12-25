@@ -7,6 +7,19 @@ export interface Comment {
   to: string[];
 }
 
+/** One line of a card's checklist. */
+export interface ChecklistItem {
+  id: number;
+  text: string;
+  /** To implement: agents build only ticked items. */
+  todo: boolean;
+  done: boolean;
+  /** Role that added it, or `owner`. */
+  by: string;
+  /** The owner set `todo` himself; an unticked item without it waits for his decision. */
+  owner?: true;
+}
+
 export interface Card {
   id: string;
   title: string;
@@ -19,6 +32,9 @@ export interface Card {
   assignee?: string;
   flow?: string;
   comments?: Comment[];
+  checklist?: ChecklistItem[];
+  /** When the card first entered `checklist.doing`. */
+  startedAt?: string;
   /** Last instance of each role that set a status (multi-instance routing). */
   actors?: Record<string, number>;
   [field: string]: unknown;

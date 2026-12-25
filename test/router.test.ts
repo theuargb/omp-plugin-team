@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Hub } from "../src/hub/hub.ts";
-import { card, fixtureRoot } from "./helpers.ts";
+import { card, fixtureRoot, PLAN } from "./helpers.ts";
 
 /** In-process hub; `alive` decides which pids count as live sessions. */
 function makeHub(cards: Record<string, unknown>[]) {
@@ -71,7 +71,7 @@ describe("router", () => {
   });
 
   test("a card waiting on a dependency wakes nobody until the dependency clears, then wakes its next owner", async () => {
-    const hub = makeHub([card("T-0001", "open", { assignee: "implementer" })]);
+    const hub = makeHub([card("T-0001", "open", { assignee: "implementer", checklist: PLAN })]);
     await hub.route();
     const director = register(hub, "director");
     const dependent = await hub.createCard(hub.actorOf(director.key), {
@@ -86,6 +86,7 @@ describe("router", () => {
     expect((await hub.queue(impl.key)).cards.map((c) => c.id)).toEqual(["T-0001"]);
 
     await hub.moveCard(hub.actorOf(impl.key), { id: "T-0001", to: "in-progress", note: "taking it" });
+    await hub.checklistCard(hub.actorOf(impl.key), "T-0001", { done: [1] });
     await hub.moveCard(hub.actorOf(impl.key), { id: "T-0001", to: "handed-off", note: "REVIEW x" });
     hub.inbox.ack(hub.sessions.get(impl.key), hub.inbox.take(hub.sessions.get(impl.key)).map((i) => i.id));
     const review = register(hub, "review");

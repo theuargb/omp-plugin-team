@@ -47,6 +47,8 @@ export function cardAction(e: CardEvent): string {
       return `commented${e.recipients ? ` to ${e.recipients.map((r) => (r === "owner" ? "you" : r)).join(", ")}` : ""}`;
     case "update":
       return e.fields && e.fields.length > 1 ? `edited ${e.fields.length} fields` : `edited ${e.fields?.[0] ?? "the card"}`;
+    case "checklist":
+      return "changed the checklist";
     case "external":
       return e.to ? `moved ${e.from ? `${e.from} → ` : "to "}${e.to} in the card files` : "edited the card file";
   }

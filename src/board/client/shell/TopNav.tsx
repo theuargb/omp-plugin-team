@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { ALL, ProjectDot, useScopeBoards, useSelection, useSwitchProject } from "../project.ts";
 import { useTheme } from "../theme.ts";
+import { waitsOnOwner } from "../views/cards/helpers.ts";
 import { Accounts } from "./Accounts.tsx";
 import { navGroups } from "./nav.ts";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
@@ -78,7 +79,7 @@ function OwnerPings() {
   const switchProject = useSwitchProject();
   const [open, setOpen] = useState(false);
   const asks = boards.flatMap((b) => (b.data?.asks ?? []).map((ask) => ({ project: b.project, ask }))).sort((a, b) => a.ask.at.localeCompare(b.ask.at));
-  const pings = boards.flatMap((b) => (b.data?.cards ?? []).filter((c) => c.ownerPing).map((card) => ({ project: b.project, card })));
+  const pings = boards.flatMap((b) => (b.data?.cards ?? []).filter(waitsOnOwner).map((card) => ({ project: b.project, card })));
   const count = pings.length + asks.length;
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -86,7 +87,7 @@ function OwnerPings() {
         <BellIcon />
         {count > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-warn px-1 text-[10px] leading-4 font-semibold text-background">{count}</span>}
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-96 gap-0 p-1">
+      <PopoverContent align="end" className="max-h-[70vh] w-96 gap-0 overflow-auto p-1">
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Waiting on you</div>
         {asks.map(({ project, ask }) => (
           <button

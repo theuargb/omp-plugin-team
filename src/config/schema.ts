@@ -118,6 +118,17 @@ export const configSchema = z
               .describe(
                 'A wake, message or ping for the role with no live session to take it: "start" opens one in tmux like the board\'s Start; "queue" (default) keeps it in the inbox until a session starts.',
               ),
+            seed: z
+              .object({
+                prompt: z.string().min(1).describe("Root-relative markdown file: what the model is asked to do with the files."),
+                files: z.array(z.string().min(1)).min(1).describe("Root-relative files the seed reads (the project's overview)."),
+              })
+              .strict()
+              .optional()
+              .describe(
+                "Turns on one context per card: the hub hands the role its cards one by one, and each new context forks a small saved session in which the role's model has read these files. Rebuilt when the model, the prompt or a file changes.",
+              ),
+            cards: z.number().int().min(1).max(5).optional().describe("Cards one context may work (needs `seed`). Default 1."),
           })
           .strict(),
       )
@@ -159,6 +170,21 @@ export const configSchema = z
       .strict()
       .optional()
       .describe("Cards list prerequisites in a `dependsOn` field (card ids); a card waits, unannounced, until each reaches `clearedAt`, then its next role is woken."),
+    checklist: z
+      .object({
+        doing: statusId.describe("The status a card is built in; entering it needs a ticked, unfinished item."),
+        waits: z
+          .array(statusId)
+          .min(1)
+          .describe("Statuses a card is taken from, in pick-up order; there, a card whose checklist has nothing left to build waits for the owner."),
+        done: z.array(statusId).min(1).describe("Statuses a role may enter only with every ticked item done."),
+        proposals: z.array(roleName).describe("Roles whose items wait for the owner's tick from the start."),
+        reviewers: z.array(roleName).describe("Roles whose items are ticked at once."),
+        frozen: z.array(z.string().min(1)).describe("Card fields only the owner edits once the card was started."),
+      })
+      .strict()
+      .optional()
+      .describe("Card checklists: each item is ticked to implement and ticked done; items added after the start wait for the owner's tick."),
     verbs: z
       .record(
         z.string().regex(/^[A-Z][A-Z-]*$/, "verbs are uppercase: ^[A-Z][A-Z-]*$"),
@@ -311,6 +337,10 @@ export interface RoleDef {
   effort?: Effort;
   /** "start": a wake, message or ping with no live session to take it starts one. */
   whenStopped: "start" | "queue";
+  /** One context per card, each forked from the role's seed session. */
+  seed?: { prompt: string; files: string[] };
+  /** Cards one context may work (seeded roles). */
+  cards: number;
 }
 
 export interface ServiceDef {
