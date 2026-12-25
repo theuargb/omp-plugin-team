@@ -64,14 +64,13 @@ const daemon = new Daemon({ version: pkg.version, registry: files.projects });
 const sock = socketPath();
 if (existsSync(sock)) unlinkSync(sock);
 const handleSocketGuarded = guarded((req) => handleDaemonSocket(daemon, req));
-const socketServer = Bun.serve({
+// @ts-expect-error Bun's types leave out `idleTimeout` for unix sockets; the runtime honours it.
+const socketServer: Bun.Server<undefined> = Bun.serve({
   unix: sock,
-  fetch(req, server) {
-    // Long polls hold a request for up to 60 s; the default idle timeout is 10 s. Env actions wait up to 600 s.
-    const path = new URL(req.url).pathname;
-    server.timeout(req, path === "/env/action" || /^\/sessions\/[^/]+\/ask$/.test(path) ? 0 : 120);
-    return handleSocketGuarded(req);
-  },
+  // Polls, asks and env actions hold their request. Server-wide, because Bun before 1.4.4 ignores
+  // `server.timeout(req)` on unix sockets (oven-sh/bun#43816), and a cut poll makes the session re-register.
+  idleTimeout: 0,
+  fetch: handleSocketGuarded,
 });
 chmodSync(sock, 0o600);
 

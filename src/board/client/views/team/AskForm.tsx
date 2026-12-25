@@ -11,6 +11,9 @@ import { Time } from "@/shell/Time.tsx";
 
 type Field = BoardAsk["fields"][number];
 
+/** Unsent answers by ask id: the form unmounts when its pane closes and while a session re-registers with the hub. */
+const drafts = new Map<string, AskInput[]>();
+
 function initial(field: Field): AskInput {
   switch (field.kind) {
     case "text": return { kind: "text", text: field.value };
@@ -74,13 +77,19 @@ function Control({ field, input, name, update }: { field: Field; input: AskInput
 
 export function AskForm({ ask }: { ask: BoardAsk }) {
   const project = useProject();
-  const [inputs, setInputs] = useState(() => ask.fields.map(initial));
+  const [inputs, setInputs] = useState(() => drafts.get(ask.id) ?? ask.fields.map(initial));
+  const update = (i: number, next: AskInput) => {
+    const all = inputs.map((v, j) => i === j ? next : v);
+    drafts.set(ask.id, all);
+    setInputs(all);
+  };
   const [sending, setSending] = useState(false);
   const send = async (decision: AskDecision) => {
     if (sending) return;
     setSending(true);
     const delivered = await act(async () => (await projectApi<{ detail: string }>(project, "POST", `asks/${encodeURIComponent(ask.id)}/answer`, decision)).detail);
-    if (!delivered) setSending(false);
+    if (delivered) drafts.delete(ask.id);
+    else setSending(false);
   };
   return (
     <form noValidate className="flex min-w-0 flex-col gap-3 rounded-lg border border-warn/50 p-3 wrap-anywhere" onSubmit={(e) => {
@@ -96,7 +105,7 @@ export function AskForm({ ask }: { ask: BoardAsk }) {
         <fieldset key={i} disabled={sending} className="flex min-w-0 flex-col gap-2">
           <legend className="mb-1.5 font-medium whitespace-pre-wrap">{field.question}{field.kind !== "card" && field.required && <span className="text-warn"> *</span>}</legend>
           {field.context && <p className="whitespace-pre-wrap text-muted-foreground">{field.context}</p>}
-          <Control field={field} name={`answer-${i}`} input={inputs[i]} update={(next) => setInputs((prev) => prev.map((v, j) => i === j ? next : v))} />
+          <Control field={field} name={`answer-${i}`} input={inputs[i]} update={(next) => update(i, next)} />
         </fieldset>
       ))}
       <div className="flex flex-wrap gap-2">

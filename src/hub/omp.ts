@@ -114,7 +114,10 @@ export async function readUsage(omp: string, cwd: string, refresh: boolean): Pro
   };
 }
 
-/** Every authenticated omp account with its usage limits (`omp usage`), cached for a minute; one read at a time. */
+/** As long as omp caches a report. The board re-asks on every live change, and providers rate-limit their usage endpoint. */
+const USAGE_TTL_MS = 5 * 60_000;
+
+/** Every authenticated omp account with its usage limits (`omp usage`), cached; one read at a time. */
 export class UsageCache {
   private cache?: { at: number; view: UsageView };
   private inflight?: Promise<UsageView>;
@@ -122,7 +125,7 @@ export class UsageCache {
   constructor(private readonly cwd: string) {}
 
   async get(refresh: boolean): Promise<UsageView> {
-    if (!refresh && this.cache && Date.now() - this.cache.at < 60_000) return this.cache.view;
+    if (!refresh && this.cache && Date.now() - this.cache.at < USAGE_TTL_MS) return this.cache.view;
     const omp = ompPath();
     if (!omp) throw new HttpError(501, "team: omp not found on the hub's PATH");
     if (this.inflight) {
